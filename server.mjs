@@ -1,0 +1,169 @@
+import { createServer } from "node:http";
+import { readFile } from "node:fs/promises";
+import { extname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+
+const root = fileURLToPath(new URL(".", import.meta.url));
+const publicDir = join(root, "public");
+const port = Number(process.env.PORT || 3000);
+const mimeTypes = {
+  ".css": "text/css; charset=utf-8",
+  ".html": "text/html; charset=utf-8",
+  ".js": "text/javascript; charset=utf-8",
+};
+
+function sendJson(response, status, value) {
+  response.writeHead(status, { "content-type": "application/json; charset=utf-8" });
+  response.end(JSON.stringify(value));
+}
+
+async function readJson(request) {
+  let raw = "";
+  for await (const chunk of request) {
+    raw += chunk;
+    if (raw.length > 64_000) throw new Error("Request body is too large.");
+  }
+  try {
+    return JSON.parse(raw);
+  } catch {
+    throw new Error("Request body must be valid JSON.");
+  }
+}
+
+function extractModelJson(text) {
+  const cleaned = text.trim().replace(/^```(?:json)?\s*|\s*```$/g, "");
+  const result = JSON.parse(cleaned);
+  if (
+    typeof result.reply !== "string" ||
+    !Array.isArray(result.steps) ||
+    !result.steps.every((step) => typeof step === "string")
+  ) {
+    throw new Error("Gemini returned an unexpected response.");
+  }
+  return {
+    reply: result.reply.slice(0, 4000),
+    steps: result.steps.map((step) => step.trim().slice(0, 180)).filter(Boolean).slice(0, 8),
+  };
+}
+
+async function handleAgent(request, response) {
+  if (!process.env.GEMINI_API_KEY) {
+    sendJson(response, 503, {
+      error: "Add GEMINI_API_KEY to the server environment to enable the Gemini coach.",
+    });
+    return;
+  }
+
+  let body;
+  try {
+    body = await readJson(request);
+  } catch (error) {
+    sendJson(response, 400, { error: error.message });
+    return;
+  }
+
+  if (
+    typeof body.task !== "string" ||
+    body.task.trim().length === 0 ||
+    body.task.length > 500 ||
+    typeof body.message !== "string" ||
+    body.message.trim().length === 0 ||
+    body.message.length > 2000 ||
+    !Array.isArray(body.steps) ||
+    !body.steps.every((step) => typeof step === "string" && step.length <= 180) ||
+    !Array.isArray(body.history) ||
+    body.history.length > 10 ||
+    !body.history.every((item) =>
+      item && ["user", "model"].includes(item.role) &&
+      Array.isArray(item.parts) && item.parts.length === 1 &&
+      typeof item.parts[0]?.text === "string" && item.parts[0].text.length <= 2000,
+    )
+  ) {
+    sendJson(response, 400, { error: "Provide a task, a message, and a list of short steps." });
+    return;
+  }
+
+  const prompt = [
+    "You are a practical, encouraging task coach inside a to-do app.",
+    "Help the user make progress on exactly one active task. Be concise and concrete.",
+    "Return only JSON with this shape: {\"reply\":\"...\",\"steps\":[\"...\"]}.",
+    "Use steps only when useful; otherwise return an empty array. Never claim to have performed work.",
+    `Active task: ${body.task.trim()}`,
+    `Existing steps: ${JSON.stringify(body.steps)}`,
+  ].join("\n");
+
+  try {
+    const result = await fetch(
+      "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent",
+      {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          "x-goog-api-key": process.env.GEMINI_API_KEY,
+        },
+        body: JSON.stringify({
+          systemInstruction: { parts: [{ text: prompt }] },
+          contents: [
+            ...body.history,
+            { role: "user", parts: [{ text: body.message.trim() }] },
+          ],
+          generationConfig: { responseMimeType: "application/json" },
+        }),
+        signal: AbortSignal.timeout(30_000),
+      },
+    );
+    const payload = await result.json();
+    if (!result.ok) {
+      const message = payload.error?.message || "Gemini could not complete the request.";
+      sendJson(response, result.status === 429 ? 429 : 502, { error: message });
+      return;
+    }
+
+    const text = payload.candidates?.[0]?.content?.parts?.[0]?.text;
+    if (typeof text !== "string") throw new Error("Gemini returned no response.");
+    sendJson(response, 200, extractModelJson(text));
+  } catch (error) {
+    sendJson(response, 502, {
+      error: error.name === "TimeoutError"
+        ? "The Gemini request timed out. Please try again."
+        : error.message,
+    });
+  }
+}
+
+const server = createServer(async (request, response) => {
+  const pathname = new URL(request.url, "http://localhost").pathname;
+  if (request.method === "POST" && pathname === "/api/agent") {
+    await handleAgent(request, response);
+    return;
+  }
+
+  if (request.method !== "GET") {
+    response.writeHead(405, { allow: "GET, POST" });
+    response.end("Method not allowed");
+    return;
+  }
+
+  const filename = pathname === "/" ? "index.html" : pathname.slice(1);
+  if (!["index.html", "styles.css", "app.js"].includes(filename)) {
+    response.writeHead(404);
+    response.end("Not found");
+    return;
+  }
+
+  try {
+    const content = await readFile(join(publicDir, filename));
+    response.writeHead(200, {
+      "content-type": mimeTypes[extname(filename)],
+      "cache-control": "no-store",
+    });
+    response.end(content);
+  } catch {
+    response.writeHead(500);
+    response.end("Unable to load app.");
+  }
+});
+
+server.listen(port, "127.0.0.1", () => {
+  console.log(`agentic-todo running at http://localhost:${port}`);
+});
