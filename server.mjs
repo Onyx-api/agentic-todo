@@ -8,6 +8,7 @@ const publicDir = join(root, "public");
 const host = process.env.HOST || "0.0.0.0";
 const port = Number(process.env.PORT || 3000);
 const debug = process.env.DEBUG === "1";
+const geminiModel = "gemini-3.5-flash-lite";
 const mimeTypes = {
   ".css": "text/css; charset=utf-8",
   ".html": "text/html; charset=utf-8",
@@ -89,18 +90,22 @@ async function handleAgent(request, response) {
     return;
   }
 
-  const prompt = [
+  const systemInstruction = [
     "You are a practical, encouraging task coach inside a to-do app.",
     "Help the user make progress on exactly one active task. Be concise and concrete.",
     "Return only JSON with this shape: {\"reply\":\"...\",\"steps\":[\"...\"]}.",
-    "Use steps only when useful; otherwise return an empty array. Never claim to have performed work.",
+    "Use at most 8 short steps only when useful; otherwise return an empty array. Never claim to have performed work.",
+  ].join("\n");
+  const input = [
     `Active task: ${body.task.trim()}`,
     `Existing steps: ${JSON.stringify(body.steps)}`,
+    ...body.history.map((item) => `${item.role === "user" ? "User" : "Coach"}: ${item.parts[0].text}`),
+    `User: ${body.message.trim()}`,
   ].join("\n");
 
   try {
     const result = await fetch(
-      "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent",
+      "https://generativelanguage.googleapis.com/v1beta/interactions",
       {
         method: "POST",
         headers: {
@@ -108,12 +113,11 @@ async function handleAgent(request, response) {
           "x-goog-api-key": process.env.GEMINI_API_KEY,
         },
         body: JSON.stringify({
-          systemInstruction: { parts: [{ text: prompt }] },
-          contents: [
-            ...body.history,
-            { role: "user", parts: [{ text: body.message.trim() }] },
-          ],
-          generationConfig: { responseMimeType: "application/json" },
+          model: geminiModel,
+          input,
+          system_instruction: systemInstruction,
+          generation_config: { max_output_tokens: 512 },
+          store: false,
         }),
         signal: AbortSignal.timeout(30_000),
       },
@@ -126,8 +130,15 @@ async function handleAgent(request, response) {
       return;
     }
 
-    const text = payload.candidates?.[0]?.content?.parts?.[0]?.text;
-    if (typeof text !== "string") throw new Error("Gemini returned no response.");
+    const text = typeof payload.output_text === "string"
+      ? payload.output_text
+      : Array.isArray(payload.outputs)
+        ? payload.outputs
+          .filter((output) => output?.type === "text" && typeof output.text === "string")
+          .map((output) => output.text)
+          .join("")
+        : "";
+    if (!text) throw new Error("Gemini returned no response.");
     sendJson(response, 200, extractModelJson(text));
   } catch (error) {
     logError("agent", error);
@@ -157,6 +168,7 @@ const server = createServer(async (request, response) => {
         nodeVersion: process.version,
         uptimeSeconds: Math.floor(process.uptime()),
         geminiConfigured: Boolean(process.env.GEMINI_API_KEY),
+        geminiModel,
       });
       return;
     }

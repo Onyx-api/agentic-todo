@@ -2,6 +2,7 @@ const statusElements = {
   server: document.getElementById("server-status"),
   node: document.getElementById("node-version"),
   uptime: document.getElementById("server-uptime"),
+  model: document.getElementById("gemini-model"),
   key: document.getElementById("key-status"),
 };
 const result = document.getElementById("diagnostics-result");
@@ -18,12 +19,14 @@ async function refreshStatus() {
     statusElements.server.textContent = status.status === "ok" ? "Online" : "Unexpected response";
     statusElements.node.textContent = status.nodeVersion;
     statusElements.uptime.textContent = `${status.uptimeSeconds} seconds`;
+    statusElements.model.textContent = status.geminiModel;
     statusElements.key.textContent = status.geminiConfigured ? "Configured" : "Missing";
     result.textContent = "";
   } catch (error) {
     statusElements.server.textContent = "Unavailable";
     statusElements.node.textContent = "—";
     statusElements.uptime.textContent = "—";
+    statusElements.model.textContent = "—";
     statusElements.key.textContent = "Unknown";
     result.textContent = error.message || "Could not reach the server.";
   } finally {

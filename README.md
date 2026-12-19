@@ -4,6 +4,9 @@ A calm, single-focus to-do app with a Gemini-powered task coach. Keep a short
 list, open one task at a time, and ask the coach to help turn it into practical
 next steps.
 
+The coach uses Google's Interactions API with `gemini-3.5-flash-lite` and caps
+responses at 512 output tokens to keep test requests lightweight.
+
 ## Run locally
 
 Requires Node.js 18 or newer. No package install is needed.
