@@ -156,6 +156,8 @@ input::placeholder { color: #b5b2ae; }
 .coach-disclaimer { padding-top: 8px; text-align: center; color: #b2afaa; font-size: 8px; }
 .page-footer { display: flex; justify-content: space-between; margin-top: 20px; color: #aaa6a0; font-size: 9px; }
 .page-footer > span:last-child { font-size: 8px; letter-spacing: 1px; }
+.page-footer a { color: #8981b4; text-decoration: none; }
+.page-footer a:hover { text-decoration: underline; }
 .footer-heart { color: #c8968c; margin-left: 3px; }
 [hidden] { display: none !important; }
 

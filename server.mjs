@@ -7,11 +7,16 @@ const root = fileURLToPath(new URL(".", import.meta.url));
 const publicDir = join(root, "public");
 const host = process.env.HOST || "0.0.0.0";
 const port = Number(process.env.PORT || 3000);
+const debug = process.env.DEBUG === "1";
 const mimeTypes = {
   ".css": "text/css; charset=utf-8",
   ".html": "text/html; charset=utf-8",
   ".js": "text/javascript; charset=utf-8",
 };
+
+function logError(context, error) {
+  console.error(`[${context}] ${error.name || "Error"}: ${error.message || "Unexpected error"}`);
+}
 
 function sendJson(response, status, value) {
   response.writeHead(status, { "content-type": "application/json; charset=utf-8" });
@@ -115,6 +120,7 @@ async function handleAgent(request, response) {
     );
     const payload = await result.json();
     if (!result.ok) {
+      console.error(`[agent] Gemini returned HTTP ${result.status}`);
       const message = payload.error?.message || "Gemini could not complete the request.";
       sendJson(response, result.status === 429 ? 429 : 502, { error: message });
       return;
@@ -124,6 +130,7 @@ async function handleAgent(request, response) {
     if (typeof text !== "string") throw new Error("Gemini returned no response.");
     sendJson(response, 200, extractModelJson(text));
   } catch (error) {
+    logError("agent", error);
     sendJson(response, 502, {
       error: error.name === "TimeoutError"
         ? "The Gemini request timed out. Please try again."
@@ -134,37 +141,69 @@ async function handleAgent(request, response) {
 
 const server = createServer(async (request, response) => {
   const pathname = new URL(request.url, "http://localhost").pathname;
-  if (request.method === "POST" && pathname === "/api/agent") {
-    await handleAgent(request, response);
-    return;
-  }
-
-  if (request.method !== "GET") {
-    response.writeHead(405, { allow: "GET, POST" });
-    response.end("Method not allowed");
-    return;
-  }
-
-  const filename = pathname === "/" ? "index.html" : pathname.slice(1);
-  if (!["index.html", "styles.css", "app.js"].includes(filename)) {
-    response.writeHead(404);
-    response.end("Not found");
-    return;
-  }
+  const startedAt = performance.now();
+  response.on("finish", () => {
+    if (debug || response.statusCode >= 400) {
+      console.log(
+        `[http] ${request.method} ${pathname} ${response.statusCode} ${Math.round(performance.now() - startedAt)}ms`,
+      );
+    }
+  });
 
   try {
-    const content = await readFile(join(publicDir, filename));
-    response.writeHead(200, {
-      "content-type": mimeTypes[extname(filename)],
-      "cache-control": "no-store",
-    });
-    response.end(content);
-  } catch {
-    response.writeHead(500);
-    response.end("Unable to load app.");
+    if (request.method === "GET" && pathname === "/api/health") {
+      sendJson(response, 200, {
+        status: "ok",
+        nodeVersion: process.version,
+        uptimeSeconds: Math.floor(process.uptime()),
+        geminiConfigured: Boolean(process.env.GEMINI_API_KEY),
+      });
+      return;
+    }
+
+    if (request.method === "POST" && pathname === "/api/agent") {
+      await handleAgent(request, response);
+      return;
+    }
+
+    if (request.method !== "GET") {
+      response.writeHead(405, { allow: "GET, POST" });
+      response.end("Method not allowed");
+      return;
+    }
+
+    const filename = pathname === "/" ? "index.html" : pathname === "/diagnostics"
+      ? "diagnostics.html"
+      : pathname.slice(1);
+    if (!["index.html", "styles.css", "app.js", "diagnostics.html", "diagnostics.js"].includes(filename)) {
+      response.writeHead(404);
+      response.end("Not found");
+      return;
+    }
+
+    try {
+      const content = await readFile(join(publicDir, filename));
+      response.writeHead(200, {
+        "content-type": mimeTypes[extname(filename)],
+        "cache-control": "no-store",
+      });
+      response.end(content);
+    } catch (error) {
+      logError("static", error);
+      response.writeHead(500);
+      response.end("Unable to load app.");
+    }
+  } catch (error) {
+    logError("server", error);
+    if (!response.headersSent) {
+      sendJson(response, 500, { error: "An unexpected server error occurred." });
+    } else {
+      response.destroy();
+    }
   }
 });
 
 server.listen(port, host, () => {
   console.log(`agentic-todo listening on ${host}:${port}`);
+  if (debug) console.log("[debug] Request logging enabled.");
 });

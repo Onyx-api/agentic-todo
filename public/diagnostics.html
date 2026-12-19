@@ -1,0 +1,46 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="theme-color" content="#f6f5f2">
+    <title>Diagnostics — Focus</title>
+    <link rel="stylesheet" href="/styles.css">
+    <style>
+      .diagnostics { max-width: 720px; margin: 0 auto; padding: 48px 24px; }
+      .diagnostics h1 { margin-bottom: 8px; }
+      .diagnostics-intro, .diagnostics-note { color: #77747a; line-height: 1.6; }
+      .diagnostics-card { margin: 22px 0; padding: 20px; background: white; border: 1px solid #ebe9e5; border-radius: 12px; }
+      .diagnostics-row { display: flex; justify-content: space-between; gap: 20px; padding: 12px 0; border-bottom: 1px solid #f0eeeb; }
+      .diagnostics-row:last-child { border-bottom: 0; }
+      .diagnostics-label { color: #77747a; }
+      .diagnostics-value { text-align: right; overflow-wrap: anywhere; }
+      .diagnostics-actions { display: flex; flex-wrap: wrap; gap: 10px; margin: 18px 0; }
+      .diagnostics-actions button { padding: 10px 14px; border: 0; border-radius: 7px; background: #8174c7; color: white; font-weight: 600; }
+      .diagnostics-actions button:disabled { opacity: .6; cursor: wait; }
+      .diagnostics-actions a { align-self: center; color: #695bb4; }
+      #diagnostics-result { min-height: 1.5em; color: #5f5c60; white-space: pre-wrap; overflow-wrap: anywhere; }
+    </style>
+    <script src="/diagnostics.js" defer></script>
+  </head>
+  <body>
+    <main class="diagnostics">
+      <a href="/">← Back to Focus</a>
+      <h1>Diagnostics</h1>
+      <p class="diagnostics-intro">Check the app server and Gemini setup. No API key value is shown here.</p>
+      <section class="diagnostics-card" aria-label="Server status">
+        <div class="diagnostics-row"><span class="diagnostics-label">Server</span><strong class="diagnostics-value" id="server-status">Checking…</strong></div>
+        <div class="diagnostics-row"><span class="diagnostics-label">Node.js</span><strong class="diagnostics-value" id="node-version">—</strong></div>
+        <div class="diagnostics-row"><span class="diagnostics-label">Uptime</span><strong class="diagnostics-value" id="server-uptime">—</strong></div>
+        <div class="diagnostics-row"><span class="diagnostics-label">Gemini API key</span><strong class="diagnostics-value" id="key-status">—</strong></div>
+      </section>
+      <div class="diagnostics-actions">
+        <button id="refresh-status" type="button">Refresh status</button>
+        <button id="test-gemini" type="button">Test Gemini</button>
+        <a href="/">Return to app</a>
+      </div>
+      <p id="diagnostics-result" role="status" aria-live="polite"></p>
+      <p class="diagnostics-note">Test Gemini sends a short test prompt and may use API quota. For detailed request logs, start the server with <code>DEBUG=1</code>. Check the terminal where Node.js is running for errors.</p>
+    </main>
+  </body>
+</html>

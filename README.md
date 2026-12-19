@@ -9,18 +9,38 @@ next steps.
 Requires Node.js 18 or newer. No package install is needed.
 
 ```sh
-GEMINI_API_KEY=your-key node server.mjs
+read -rsp 'Gemini API key: ' GEMINI_API_KEY; printf '\n'
+GEMINI_API_KEY="$GEMINI_API_KEY" node server.mjs
+unset GEMINI_API_KEY
 ```
 
 Then open <http://localhost:3000>. The API key stays on the server and is never
 sent to the browser. Without a key, task management still works; the coach
 shows a setup message when you try to use it.
 
+On the Pi, run those commands from the project directory and paste your key
+when prompted. The prompt does not display the key or put it in your shell
+command history. Do not paste the key into GitHub, and keep this server on
+your trusted local network. If you also want request logs, start it with:
+
+```sh
+DEBUG=1 GEMINI_API_KEY="$GEMINI_API_KEY" node server.mjs
+```
+
+The terminal logs each request's method, path, status, and duration, but not
+request contents or the key. After stopping the server, run `unset
+GEMINI_API_KEY`; enter the key again when restarting.
+
 Set `PORT` to change the listening port. Tasks are stored in the browser's
 local storage. The server listens on all network interfaces by default so
 other devices on your local network can connect. On the Pi, find its address
 with `hostname -I`, then open `http://<pi-ip>:3000` on your Chromebook. This
 app has no login; do not expose it directly to the internet.
+
+Open `http://<pi-ip>:3000/diagnostics` to check server status, Node version,
+uptime, and whether a Gemini key is configured. **Test Gemini** sends one
+small test request to Gemini and may use API quota. Server errors appear in
+the terminal running `node server.mjs`.
 
 ## Updating from GitHub
 
