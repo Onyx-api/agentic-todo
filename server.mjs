@@ -53,6 +53,26 @@ function extractModelJson(text) {
   };
 }
 
+function extractInteractionText(payload) {
+  if (typeof payload.output_text === "string" && payload.output_text) {
+    return payload.output_text;
+  }
+
+  const steps = Array.isArray(payload.steps) ? payload.steps : payload.outputs;
+  if (!Array.isArray(steps)) return "";
+
+  return steps
+    .filter((step) => step?.type === "model_output" || step?.type === "text")
+    .flatMap((step) => {
+      if (typeof step.text === "string") return [step.text];
+      return Array.isArray(step.content)
+        ? step.content.filter((item) => item?.type === "text" && typeof item.text === "string")
+          .map((item) => item.text)
+        : [];
+    })
+    .join("");
+}
+
 async function handleAgent(request, response) {
   if (!process.env.GEMINI_API_KEY) {
     sendJson(response, 503, {
@@ -130,14 +150,7 @@ async function handleAgent(request, response) {
       return;
     }
 
-    const text = typeof payload.output_text === "string"
-      ? payload.output_text
-      : Array.isArray(payload.outputs)
-        ? payload.outputs
-          .filter((output) => output?.type === "text" && typeof output.text === "string")
-          .map((output) => output.text)
-          .join("")
-        : "";
+    const text = extractInteractionText(payload);
     if (!text) throw new Error("Gemini returned no response.");
     sendJson(response, 200, extractModelJson(text));
   } catch (error) {
