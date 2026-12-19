@@ -17,7 +17,24 @@ sent to the browser. Without a key, task management still works; the coach
 shows a setup message when you try to use it.
 
 Set `PORT` to change the listening port. Tasks are stored in the browser's
-local storage.
+local storage. The server listens on all network interfaces by default so
+other devices on your local network can connect. On the Pi, find its address
+with `hostname -I`, then open `http://<pi-ip>:3000` on your Chromebook. This
+app has no login; do not expose it directly to the internet.
+
+## Updating from GitHub
+
+To manually get the latest `main` branch on the Pi, stop the running server
+with `Ctrl+C`, go to the project directory, and run:
+
+```sh
+git pull --ff-only origin main
+node server.mjs
+```
+
+Refresh the page on your Chromebook after the server starts. If you have local
+changes on the Pi, commit or save them before pulling; `--ff-only` will not
+overwrite divergent local commits.
 
 ## How it works
 

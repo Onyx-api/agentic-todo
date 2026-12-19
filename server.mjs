@@ -5,6 +5,7 @@ import { fileURLToPath } from "node:url";
 
 const root = fileURLToPath(new URL(".", import.meta.url));
 const publicDir = join(root, "public");
+const host = process.env.HOST || "0.0.0.0";
 const port = Number(process.env.PORT || 3000);
 const mimeTypes = {
   ".css": "text/css; charset=utf-8",
@@ -164,6 +165,6 @@ const server = createServer(async (request, response) => {
   }
 });
 
-server.listen(port, "127.0.0.1", () => {
-  console.log(`agentic-todo running at http://localhost:${port}`);
+server.listen(port, host, () => {
+  console.log(`agentic-todo listening on ${host}:${port}`);
 });
