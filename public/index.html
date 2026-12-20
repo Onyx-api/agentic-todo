@@ -12,7 +12,16 @@
     <script src="/app.js" defer></script>
   </head>
   <body>
-    <div class="app-shell">
+    <main class="auth-gate" id="auth-gate">
+      <div class="auth-card">
+        <div class="brand"><span class="brand-mark"><span></span></span><span>focus<span class="brand-dot">.</span></span></div>
+        <h1>Your work, one task at a time.</h1>
+        <p>Sign in with a Google account that is allowed in this app’s Google Cloud test-user list.</p>
+        <a class="sign-in-button" href="/auth/google/signin">Sign in with Google</a>
+        <p class="agent-error" id="auth-error" role="status" hidden></p>
+      </div>
+    </main>
+    <div class="app-shell" id="app-shell" hidden>
       <aside class="sidebar">
         <a class="brand" href="/" aria-label="Focus home">
           <span class="brand-mark"><span></span></span>
@@ -29,6 +38,12 @@
           <div class="focus-link" id="focus-link">
             <span class="focus-indicator"></span>
             <span id="focus-title">Nothing yet</span>
+          </div>
+          <div class="side-section integrations">
+            <div class="side-heading">GOOGLE WORKSPACE</div>
+            <p id="google-status">Checking connection…</p>
+            <a class="connect-google" id="connect-google" href="/auth/google/connect" hidden>Connect Gmail, Drive, Docs, Sheets, &amp; Calendar</a>
+            <button class="disconnect-google" id="disconnect-google" type="button" hidden>Disconnect Google</button>
           </div>
         </div>
         <div class="sidebar-bottom">
@@ -51,6 +66,8 @@
           <div class="topbar-right">
             <span class="date-label" id="today-label"></span>
             <div class="top-avatar">Y</div>
+            <span class="account-email" id="account-email"></span>
+            <button class="sign-out-button" id="sign-out" type="button">Sign out</button>
           </div>
         </header>
 
@@ -135,6 +152,7 @@
                     </div>
                   </div>
                   <div class="chat-messages" id="chat-messages" aria-live="polite"></div>
+                  <div class="pending-actions" id="pending-actions" aria-live="polite"></div>
                   <div class="suggested-steps" id="suggested-steps" hidden></div>
                   <div class="agent-error" id="agent-error" role="status" hidden></div>
                 </div>
@@ -142,7 +160,7 @@
                   <input id="coach-message" maxlength="2000" placeholder="Ask your coach anything..." aria-label="Message your task coach">
                   <button type="submit" aria-label="Send message" id="send-message"><span>↑</span></button>
                 </form>
-                <div class="coach-disclaimer">AI can make mistakes. Your task list stays yours.</div>
+                <div class="coach-disclaimer">Google data you ask to use is sent to Gemini. Google writes always need your approval.</div>
               </div>
             </section>
           </div>

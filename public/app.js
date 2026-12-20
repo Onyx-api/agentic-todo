@@ -1,4 +1,3 @@
-const storageKey = "agentic-todo.tasks.v1";
 const elements = Object.fromEntries(
   [
     "task-count", "focus-title", "today-label", "task-list", "empty-state", "list-footer",
@@ -6,39 +5,43 @@ const elements = Object.fromEntries(
     "active-title", "close-focus", "progress-value", "progress-bar", "step-list",
     "add-step-toggle", "add-step-form", "new-step", "complete-task", "coach-form",
     "coach-message", "coach-body", "coach-welcome", "chat-messages", "suggested-steps",
-    "agent-error", "send-message",
+    "agent-error", "send-message", "auth-gate", "auth-error", "app-shell", "account-email",
+    "sign-out", "google-status", "connect-google", "disconnect-google", "pending-actions",
   ].map((id) => [id, document.getElementById(id)]),
 );
 
-let tasks = loadTasks();
-let activeId = tasks.find((task) => task.active && !task.done)?.id || null;
+const legacyStorageKey = "agentic-todo.tasks.v1";
+let tasks = [];
+let activeId = null;
 let conversation = [];
 let suggestedSteps = [];
 let isSending = false;
+let saveQueue = Promise.resolve();
 
-function loadTasks() {
-  try {
-    const stored = JSON.parse(localStorage.getItem(storageKey) || "[]");
-    return Array.isArray(stored)
-      ? stored.filter((task) =>
-        task && typeof task.id === "string" && typeof task.title === "string" &&
-        typeof task.done === "boolean" && Array.isArray(task.steps),
-      ).map((task) => ({
-        ...task,
-        active: Boolean(task.active),
-        steps: task.steps.filter((step) =>
-          step && typeof step.id === "string" && typeof step.title === "string" &&
-          typeof step.done === "boolean",
-        ),
-      }))
-      : [];
-  } catch {
-    return [];
-  }
+function reportError(error) {
+  elements["agent-error"].textContent = error.message || "Something went wrong.";
+  elements["agent-error"].hidden = false;
 }
 
 function saveTasks() {
-  localStorage.setItem(storageKey, JSON.stringify(tasks));
+  const snapshot = JSON.stringify(tasks);
+  const pendingSave = saveQueue.catch(() => {}).then(async () => {
+    const response = await fetch("/api/tasks", {
+      method: "PUT",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ tasks: JSON.parse(snapshot) }),
+    });
+    const result = await response.json();
+    if (!response.ok) throw new Error(result.error || "Could not save your tasks.");
+  });
+  saveQueue = pendingSave;
+  return pendingSave;
+}
+
+function persistTasks() {
+  const pending = saveTasks();
+  pending.catch(reportError);
+  return pending;
 }
 
 function makeId() {
@@ -104,7 +107,7 @@ function resetConversation() {
 function setFocus(id) {
   activeId = id;
   tasks = tasks.map((task) => ({ ...task, active: task.id === id }));
-  saveTasks();
+  persistTasks();
   resetConversation();
   render();
 }
@@ -118,7 +121,7 @@ elements["add-task-form"].addEventListener("submit", (event) => {
   elements["new-task"].value = "";
   if (!currentTask()) setFocus(task.id);
   else {
-    saveTasks();
+    persistTasks();
     render();
   }
 });
@@ -140,7 +143,7 @@ elements["task-list"].addEventListener("click", (event) => {
       activeId = null;
       resetConversation();
     }
-    saveTasks();
+    persistTasks();
     render();
   }
 });
@@ -148,7 +151,7 @@ elements["task-list"].addEventListener("click", (event) => {
 elements["close-focus"].addEventListener("click", () => setFocus(null));
 elements["clear-completed"].addEventListener("click", () => {
   tasks = tasks.filter((task) => !task.done);
-  saveTasks();
+  persistTasks();
   render();
 });
 
@@ -165,7 +168,7 @@ elements["add-step-form"].addEventListener("submit", (event) => {
   task.steps.push({ id: makeId(), title, done: false });
   elements["new-step"].value = "";
   elements["add-step-form"].hidden = true;
-  saveTasks();
+  persistTasks();
   render();
 });
 
@@ -176,7 +179,7 @@ elements["step-list"].addEventListener("click", (event) => {
   const step = task.steps.find((item) => item.id === button.dataset.id);
   if (!step) return;
   step.done = !step.done;
-  saveTasks();
+  persistTasks();
   render();
 });
 
@@ -186,7 +189,7 @@ elements["complete-task"].addEventListener("click", () => {
   task.done = true;
   activeId = null;
   tasks = tasks.map((item) => ({ ...item, active: false }));
-  saveTasks();
+  persistTasks();
   resetConversation();
   render();
 });
@@ -225,7 +228,7 @@ function renderSuggestedSteps(steps) {
     task.steps.push(...suggestedSteps
       .filter((step) => !known.has(step.toLowerCase()))
       .map((title) => ({ id: makeId(), title, done: false })));
-    saveTasks();
+    persistTasks();
     render();
     container.hidden = true;
     container.replaceChildren();
@@ -235,6 +238,93 @@ function renderSuggestedSteps(steps) {
   container.hidden = false;
   elements["coach-body"].scrollTop = elements["coach-body"].scrollHeight;
 }
+
+function renderActions(actions) {
+  const container = elements["pending-actions"];
+  container.replaceChildren();
+  for (const action of actions) {
+    const card = document.createElement("section");
+    card.className = "pending-action";
+    const title = document.createElement("strong");
+    title.textContent = action.summary;
+    const status = document.createElement("span");
+    status.className = "pending-action-status";
+    status.textContent = action.status === "pending" ? "Approval required" : action.status;
+    const details = document.createElement("pre");
+    details.textContent = JSON.stringify(action.arguments, null, 2);
+    card.append(title, status, details);
+    if (action.status === "pending") {
+      const approve = document.createElement("button");
+      approve.type = "button";
+      approve.textContent = "Approve and run";
+      approve.dataset.actionId = action.id;
+      approve.dataset.decision = "approve";
+      const reject = document.createElement("button");
+      reject.type = "button";
+      reject.textContent = "Reject";
+      reject.dataset.actionId = action.id;
+      reject.dataset.decision = "reject";
+      card.append(approve, reject);
+    } else if (action.result) {
+      const result = document.createElement("p");
+      result.textContent = action.result;
+      card.append(result);
+    }
+    container.append(card);
+  }
+}
+
+async function refreshActions() {
+  const response = await fetch("/api/actions");
+  const result = await response.json();
+  if (!response.ok) throw new Error(result.error || "Could not load Google action approvals.");
+  renderActions(result.actions);
+}
+
+async function refreshGoogleStatus() {
+  const response = await fetch("/api/google/status");
+  const result = await response.json();
+  if (!response.ok) throw new Error(result.error || "Could not check Google connection.");
+  elements["google-status"].textContent = result.connected
+    ? `Connected: ${result.services.join(", ")}`
+    : "Not connected";
+  elements["connect-google"].hidden = result.connected;
+  elements["disconnect-google"].hidden = !result.connected;
+}
+
+elements["pending-actions"].addEventListener("click", async (event) => {
+  const button = event.target.closest("[data-action-id]");
+  if (!button) return;
+  button.disabled = true;
+  try {
+    const response = await fetch(`/api/actions/${encodeURIComponent(button.dataset.actionId)}/${button.dataset.decision}`, {
+      method: "POST",
+    });
+    const result = await response.json();
+    if (!response.ok) throw new Error(result.error || "Could not process that action.");
+    await refreshActions();
+  } catch (error) {
+    reportError(error);
+    await refreshActions().catch(reportError);
+    button.disabled = false;
+  }
+});
+
+elements["disconnect-google"].addEventListener("click", async () => {
+  try {
+    const response = await fetch("/api/google/disconnect", { method: "POST" });
+    const result = await response.json();
+    if (!response.ok) throw new Error(result.error || "Could not disconnect Google.");
+    await refreshGoogleStatus();
+  } catch (error) {
+    reportError(error);
+  }
+});
+
+elements["sign-out"].addEventListener("click", async () => {
+  await fetch("/auth/logout", { method: "POST" });
+  window.location.reload();
+});
 
 async function sendMessage(message) {
   const task = currentTask();
@@ -262,6 +352,7 @@ async function sendMessage(message) {
       headers: { "content-type": "application/json" },
       body: JSON.stringify({
         task: task.title,
+        taskId: task.id,
         steps: task.steps.map((step) => step.title),
         message: text,
         history: conversation.slice(-10, -1),
@@ -272,6 +363,7 @@ async function sendMessage(message) {
     addMessage("assistant", result.reply);
     conversation.push({ role: "model", parts: [{ text: result.reply }] });
     renderSuggestedSteps(result.steps);
+    await refreshActions();
   } catch (error) {
     elements["agent-error"].textContent = error.message || "Unable to reach the coach. Please try again.";
     elements["agent-error"].hidden = false;
@@ -296,8 +388,74 @@ elements["today-label"].textContent = new Intl.DateTimeFormat(undefined, {
   weekday: "short", month: "short", day: "numeric",
 }).format(new Date());
 
-const savedFocus = tasks.find((task) => task.active && !task.done);
-if (savedFocus) activeId = savedFocus.id;
-tasks = tasks.map((task) => ({ ...task, active: task.id === activeId }));
-saveTasks();
-render();
+async function initialize() {
+  const params = new URLSearchParams(window.location.search);
+  const authError = params.get("error");
+  if (authError) {
+    const messages = {
+      access_denied: "Google denied sign-in. Make sure your account is on the app’s Google Cloud test-user list.",
+      oauth_state_expired: "The sign-in request expired or did not match this browser. Start sign-in again.",
+      sign_in_again: "Your session changed while connecting Google. Sign in again, then reconnect Workspace.",
+      oauth_failed: "Google sign-in could not finish. Check the Pi server log and the registered redirect URI.",
+    };
+    elements["auth-error"].textContent = messages[authError] || `Google sign-in failed: ${authError.replaceAll("_", " ")}.`;
+    elements["auth-error"].hidden = false;
+  }
+
+  try {
+    const sessionResponse = await fetch("/api/session", { cache: "no-store" });
+    const session = await sessionResponse.json();
+    if (!session.user) {
+      elements["auth-gate"].hidden = false;
+      return;
+    }
+    elements["app-shell"].hidden = false;
+    elements["auth-gate"].hidden = true;
+    elements["account-email"].textContent = session.user.email;
+    const [tasksResponse] = await Promise.all([
+      fetch("/api/tasks", { cache: "no-store" }),
+      refreshGoogleStatus(),
+      refreshActions(),
+    ]);
+    const taskData = await tasksResponse.json();
+    if (!tasksResponse.ok) throw new Error(taskData.error || "Could not load your tasks.");
+    tasks = taskData.tasks;
+    let importedLegacyTasks = false;
+    if (!tasks.length) {
+      try {
+        const legacy = JSON.parse(localStorage.getItem(legacyStorageKey) || "[]");
+        if (Array.isArray(legacy)) {
+          tasks = legacy.filter((task) =>
+            task && typeof task.id === "string" && typeof task.title === "string" &&
+            typeof task.done === "boolean" && Array.isArray(task.steps),
+          ).map((task) => ({
+            ...task,
+            active: Boolean(task.active),
+            steps: task.steps.filter((step) =>
+              step && typeof step.id === "string" && typeof step.title === "string" &&
+              typeof step.done === "boolean",
+            ),
+          }));
+          importedLegacyTasks = tasks.length > 0;
+        }
+      } catch {
+        tasks = [];
+      }
+    }
+    const savedFocus = tasks.find((task) => task.active && !task.done);
+    activeId = savedFocus?.id || null;
+    const normalized = tasks.map((task) => ({ ...task, active: task.id === activeId }));
+    if (JSON.stringify(normalized) !== JSON.stringify(taskData.tasks)) {
+      tasks = normalized;
+      await persistTasks();
+    }
+    if (importedLegacyTasks || taskData.tasks.length) localStorage.removeItem(legacyStorageKey);
+    render();
+  } catch (error) {
+    elements["auth-gate"].hidden = false;
+    elements["auth-error"].textContent = error.message || "Could not load your account.";
+    elements["auth-error"].hidden = false;
+  }
+}
+
+initialize();

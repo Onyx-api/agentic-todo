@@ -1,67 +1,124 @@
 # agentic-todo
 
-A calm, single-focus to-do app with a Gemini-powered task coach. Keep a short
-list, open one task at a time, and ask the coach to help turn it into practical
-next steps.
+A multi-user, AI-assisted task workspace. Sign in with Google, connect Gmail,
+Drive, Docs, Sheets, and Calendar, then focus the coach on one task at a time.
+The coach can search/read connected Google data and prepare writes; every write
+must be approved in the app before it is sent to Google.
 
-The coach uses Google's Interactions API with `gemini-3.5-flash-lite` and caps
-responses at 512 output tokens to keep test requests lightweight.
+The coach uses Google's Interactions API with `gemini-3.5-flash-lite` and a
+512-token output limit. The Node server persists each user's tasks and encrypts
+the complete private data file, including tasks, pending write drafts, and
+Google OAuth tokens.
 
-## Run locally
+## Google Cloud setup
 
-Requires Node.js 18 or newer. No package install is needed.
+1. In Google Cloud Console, create/select a project and enable the Gmail API,
+   Google Drive API, Google Docs API, Google Sheets API, and Google Calendar
+   API.
+2. Configure the OAuth consent screen as **External** and keep it in
+   **Testing**. Add the Google accounts allowed to sign in as test users.
+3. Create an OAuth client ID of type **Web application**. Add this exact
+   redirect URI: `https://<your-tailscale-funnel-host>/auth/google/callback`.
+4. Create a Gemini API key in Google AI Studio. The Gemini key and Google
+   OAuth client secret are server-only secrets; never commit them.
+
+Google testing-mode refresh tokens can expire after seven days. The Gmail and
+Drive permissions are broad and sensitive; grant them only to accounts you
+intend to test with. Google displays its own consent screen when a user
+connects Workspace.
+
+## Secure access from a Pi with Tailscale Funnel
+
+Install Tailscale on the Pi and Chromebook and sign both into the same
+tailnet. On Raspberry Pi OS, install the Pi client with the official install
+script, then authenticate it:
 
 ```sh
-read -rsp 'Gemini API key: ' GEMINI_API_KEY; printf '\n'
-GEMINI_API_KEY="$GEMINI_API_KEY" node server.mjs
-unset GEMINI_API_KEY
+curl -fsSL https://tailscale.com/install.sh | sh
+sudo tailscale up
 ```
 
-Then open <http://localhost:3000>. The API key stays on the server and is never
-sent to the browser. Without a key, task management still works; the coach
-shows a setup message when you try to use it.
-
-On the Pi, run those commands from the project directory and paste your key
-when prompted. The prompt does not display the key or put it in your shell
-command history. Do not paste the key into GitHub, and keep this server on
-your trusted local network. If you also want request logs, start it with:
+Enable Funnel for the Pi in your tailnet settings, then expose the app's port:
 
 ```sh
-DEBUG=1 GEMINI_API_KEY="$GEMINI_API_KEY" node server.mjs
+sudo tailscale funnel --bg 3000
+tailscale funnel status
 ```
 
-The terminal logs each request's method, path, status, and duration, but not
-request contents or the key. After stopping the server, run `unset
-GEMINI_API_KEY`; enter the key again when restarting.
+Use the HTTPS hostname printed by `tailscale funnel status` as
+`APP_BASE_URL` and register its callback URL in Google Cloud as above. Funnel
+provides HTTPS without a purchased domain or router port forwarding. Keep the
+Pi patched and use a strong tailnet account; the funnel URL is publicly
+reachable, while sign-in is limited by Google's configured test-user list.
 
-Set `PORT` to change the listening port. Tasks are stored in the browser's
-local storage. The server listens on all network interfaces by default so
-other devices on your local network can connect. On the Pi, find its address
-with `hostname -I`, then open `http://<pi-ip>:3000` on your Chromebook. This
-app has no login; do not expose it directly to the internet.
+## Configure and run
 
-Open `http://<pi-ip>:3000/diagnostics` to check server status, Node version,
-uptime, and whether a Gemini key is configured. **Test Gemini** sends one
-small test request to Gemini and may use API quota. Server errors appear in
-the terminal running `node server.mjs`.
-
-## Updating from GitHub
-
-To manually get the latest `main` branch on the Pi, stop the running server
-with `Ctrl+C`, go to the project directory, and run:
+Requires Node.js 18 or newer and Git. On the Pi, clone the repository and
+create a private environment file:
 
 ```sh
-git pull --ff-only origin main
+git clone https://github.com/Onyx-api/agentic-todo.git
+cd agentic-todo
+cp .env.example .env
+chmod 600 .env
+nano .env
+```
+
+Set `APP_BASE_URL` and paste in the Google OAuth client ID/secret, Gemini API
+key, and a persistent token-encryption key. Generate the encryption key once
+with `openssl rand -hex 32`; save it in `.env` and do not change it later, or
+the app will no longer be able to decrypt saved Google tokens.
+
+Start the app:
+
+```sh
+set -a
+. ./.env
+set +a
 node server.mjs
 ```
 
-Refresh the page on your Chromebook after the server starts. If you have local
-changes on the Pi, commit or save them before pulling; `--ff-only` will not
-overwrite divergent local commits.
+Open the `APP_BASE_URL` HTTPS address on the Chromebook and sign in with an
+account listed as a Google Cloud test user. Select **Connect Gmail, Drive,
+Docs, Sheets, & Calendar** and accept the Google consent screen.
 
-## How it works
+## What the first integration slice can do
 
-- Select a task to make it the only open focus task.
-- Add and complete steps independently, or ask Gemini to suggest a plan.
-- Suggested steps are not added until you choose **Add steps**.
-- Completing the focus task closes it and returns you to the task list.
+- Keep a per-Google-account task list on the Pi, available in each signed-in
+  browser for that account (reload to pick up another browser's changes).
+- Ask the coach to search Gmail or Drive, read a Doc or a Sheets range, and
+  search Calendar events while working on the focused task.
+- Ask the coach to send an email, create a Drive text file or Google Doc,
+  append to a Doc, write a Sheets range, or create a Calendar event. These
+  actions are queued for explicit approval; rejecting them prevents the write.
+- View Gemini status and errors at `/diagnostics`.
+
+The integration set is an initial, bounded set of operations rather than every
+endpoint in every Google product. It never silently performs a Google write.
+Data is stored encrypted in `data/store.json` on the Pi, excluded from Git, and
+should be backed up securely. The encryption key and `.env` file are also
+excluded. Losing the encryption key makes the stored data unreadable.
+
+## Updating on the Pi
+
+Stop the server with `Ctrl+C`, then pull and restart:
+
+```sh
+cd ~/agentic-todo
+git pull --ff-only origin main
+set -a
+. ./.env
+set +a
+node server.mjs
+```
+
+Do not overwrite `.env` or `data/store.json` while updating.
+
+## Development checks
+
+Run the end-to-end account, persistence, Workspace-read, and approval tests
+with:
+
+```sh
+node --test tests/app.test.mjs
+```
