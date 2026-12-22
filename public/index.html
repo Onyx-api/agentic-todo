@@ -127,6 +127,7 @@
                     <div class="progress-label"><span>Steps</span><span id="progress-value">0 of 0 done</span></div>
                     <div class="progress-track"><span id="progress-bar"></span></div>
                   </div>
+                  <button class="run-task" id="run-task" type="button">Run this task independently</button>
                   <div class="step-heading"><span>YOUR NEXT STEPS</span><button id="add-step-toggle" type="button">+ Add step</button></div>
                   <form class="add-step-form" id="add-step-form" hidden>
                     <input id="new-step" maxlength="180" placeholder="A small next step..." aria-label="New step">
@@ -153,6 +154,15 @@
                   </div>
                   <div class="chat-messages" id="chat-messages" aria-live="polite"></div>
                   <div class="pending-actions" id="pending-actions" aria-live="polite"></div>
+                  <section class="autonomous-run" id="autonomous-run" hidden>
+                    <strong id="run-status-text"></strong>
+                    <p id="run-reply"></p>
+                    <form id="run-answer-form" hidden>
+                      <input id="run-answer" maxlength="2000" placeholder="Answer the agent…" aria-label="Answer the agent">
+                      <button type="submit">Continue</button>
+                    </form>
+                    <button class="run-cancel" id="cancel-run" type="button" hidden>Cancel run</button>
+                  </section>
                   <div class="suggested-steps" id="suggested-steps" hidden></div>
                   <div class="agent-error" id="agent-error" role="status" hidden></div>
                 </div>

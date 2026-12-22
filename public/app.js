@@ -7,6 +7,8 @@ const elements = Object.fromEntries(
     "coach-message", "coach-body", "coach-welcome", "chat-messages", "suggested-steps",
     "agent-error", "send-message", "auth-gate", "auth-error", "app-shell", "account-email",
     "sign-out", "google-status", "connect-google", "disconnect-google", "pending-actions",
+    "run-task", "autonomous-run", "run-status-text",
+    "run-reply", "run-answer-form", "run-answer", "cancel-run",
   ].map((id) => [id, document.getElementById(id)]),
 );
 
@@ -17,6 +19,8 @@ let conversation = [];
 let suggestedSteps = [];
 let isSending = false;
 let saveQueue = Promise.resolve();
+let currentRun = null;
+let runPollTimer = null;
 
 function reportError(error) {
   elements["agent-error"].textContent = error.message || "Something went wrong.";
@@ -110,6 +114,7 @@ function setFocus(id) {
   persistTasks();
   resetConversation();
   render();
+  refreshRuns().catch(reportError);
 }
 
 elements["add-task-form"].addEventListener("submit", (event) => {
@@ -192,6 +197,7 @@ elements["complete-task"].addEventListener("click", () => {
   persistTasks();
   resetConversation();
   render();
+  refreshRuns().catch(reportError);
 });
 
 function addMessage(role, text) {
@@ -292,6 +298,104 @@ async function refreshGoogleStatus() {
   elements["disconnect-google"].hidden = !result.connected;
 }
 
+function renderRun(run) {
+  currentRun = run;
+  const panel = elements["autonomous-run"];
+  panel.hidden = !run;
+  elements["run-task"].disabled = Boolean(run && ["queued", "running", "waiting_approval", "needs_input"].includes(run.status));
+  if (!run) return;
+  const details = `${run.progress} · ${run.modelTurns}/${run.limits.maxModelTurns} model turns · ${run.toolCalls}/${run.limits.maxToolCalls} tool calls`;
+  elements["run-status-text"].textContent = `${run.status.replaceAll("_", " ")} — ${details}`;
+  elements["run-reply"].textContent = run.error || run.reply || "";
+  elements["run-answer-form"].hidden = run.status !== "needs_input";
+  elements["run-cancel"].hidden = !["queued", "running", "waiting_approval", "needs_input"].includes(run.status);
+  if (run.status === "completed" || run.status === "failed" || run.status === "cancelled") {
+    elements["run-task"].disabled = false;
+  }
+}
+
+async function refreshRuns() {
+  const response = await fetch("/api/runs", { cache: "no-store" });
+  const result = await response.json();
+  if (!response.ok) throw new Error(result.error || "Could not load agent runs.");
+  const task = currentTask();
+  const run = task ? result.runs.find((item) => item.taskId === task.id) : null;
+  renderRun(run || null);
+  if (run && ["queued", "running", "waiting_approval"].includes(run.status)) {
+    if (runPollTimer) clearTimeout(runPollTimer);
+    runPollTimer = setTimeout(() => refreshRuns().catch(reportError), 2000);
+  } else if (runPollTimer) {
+    clearTimeout(runPollTimer);
+    runPollTimer = null;
+  }
+  if (run && ["completed", "needs_input", "failed", "cancelled"].includes(run.status)) {
+    const response = await fetch("/api/tasks", { cache: "no-store" });
+    const taskData = await response.json();
+    if (response.ok) {
+      tasks = taskData.tasks;
+      render();
+    }
+  }
+}
+
+elements["run-task"].addEventListener("click", async () => {
+  const task = currentTask();
+  if (!task) return;
+  elements["run-task"].disabled = true;
+  try {
+    await saveQueue;
+    const response = await fetch("/api/runs", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ taskId: task.id }),
+    });
+    const result = await response.json();
+    if (!response.ok) throw new Error(result.error || "Could not start an agent run.");
+    renderRun(result.run);
+    refreshRuns().catch(reportError);
+  } catch (error) {
+    elements["run-task"].disabled = false;
+    reportError(error);
+    refreshRuns().catch(reportError);
+  }
+});
+
+elements["run-answer-form"].addEventListener("submit", async (event) => {
+  event.preventDefault();
+  if (!currentRun) return;
+  const message = elements["run-answer"].value.trim();
+  if (!message) return;
+  try {
+    const response = await fetch(`/api/runs/${encodeURIComponent(currentRun.id)}/resume`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ message }),
+    });
+    const result = await response.json();
+    if (!response.ok) throw new Error(result.error || "Could not resume the run.");
+    elements["run-answer"].value = "";
+    renderRun(result.run);
+    refreshRuns().catch(reportError);
+  } catch (error) {
+    reportError(error);
+  }
+});
+
+elements["cancel-run"].addEventListener("click", async () => {
+  if (!currentRun) return;
+  try {
+    const response = await fetch(`/api/runs/${encodeURIComponent(currentRun.id)}/cancel`, {
+      method: "POST",
+    });
+    const result = await response.json();
+    if (!response.ok) throw new Error(result.error || "Could not cancel the run.");
+    renderRun(result.run);
+    refreshActions().catch(reportError);
+  } catch (error) {
+    reportError(error);
+  }
+});
+
 elements["pending-actions"].addEventListener("click", async (event) => {
   const button = event.target.closest("[data-action-id]");
   if (!button) return;
@@ -303,6 +407,7 @@ elements["pending-actions"].addEventListener("click", async (event) => {
     const result = await response.json();
     if (!response.ok) throw new Error(result.error || "Could not process that action.");
     await refreshActions();
+    await refreshRuns();
   } catch (error) {
     reportError(error);
     await refreshActions().catch(reportError);
@@ -451,6 +556,7 @@ async function initialize() {
     }
     if (importedLegacyTasks || taskData.tasks.length) localStorage.removeItem(legacyStorageKey);
     render();
+    await refreshRuns();
   } catch (error) {
     elements["auth-gate"].hidden = false;
     elements["auth-error"].textContent = error.message || "Could not load your account.";

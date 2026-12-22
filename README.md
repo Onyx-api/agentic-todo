@@ -18,7 +18,9 @@ Google OAuth tokens.
 2. Configure the OAuth consent screen as **External** and keep it in
    **Testing**. Add the Google accounts allowed to sign in as test users.
 3. Create an OAuth client ID of type **Web application**. Add this exact
-   redirect URI: `https://<your-tailscale-funnel-host>/auth/google/callback`.
+   authorized redirect URI:
+   `https://<your-tailscale-serve-host>/auth/google/callback`
+   (replace the host with the HTTPS hostname from `tailscale serve status`).
 4. Create a Gemini API key in Google AI Studio. The Gemini key and Google
    OAuth client secret are server-only secrets; never commit them.
 
@@ -27,29 +29,25 @@ Drive permissions are broad and sensitive; grant them only to accounts you
 intend to test with. Google displays its own consent screen when a user
 connects Workspace.
 
-## Secure access from a Pi with Tailscale Funnel
+## Private HTTPS access from a Pi with Tailscale Serve
 
 Install Tailscale on the Pi and Chromebook and sign both into the same
-tailnet. On Raspberry Pi OS, install the Pi client with the official install
-script, then authenticate it:
+tailnet. The Pi can run Tailscale directly or through a host-networked
+Tailscale container. Enable MagicDNS and HTTPS certificates for the tailnet
+in the Tailscale admin console.
+
+Expose the app through Tailscale Serve:
 
 ```sh
-curl -fsSL https://tailscale.com/install.sh | sh
-sudo tailscale up
+sudo docker exec tailscale tailscale serve --bg 3000
+sudo docker exec tailscale tailscale serve status
 ```
 
-Enable Funnel for the Pi in your tailnet settings, then expose the app's port:
-
-```sh
-sudo tailscale funnel --bg 3000
-tailscale funnel status
-```
-
-Use the HTTPS hostname printed by `tailscale funnel status` as
-`APP_BASE_URL` and register its callback URL in Google Cloud as above. Funnel
-provides HTTPS without a purchased domain or router port forwarding. Keep the
-Pi patched and use a strong tailnet account; the funnel URL is publicly
-reachable, while sign-in is limited by Google's configured test-user list.
+Use the HTTPS URL from `serve status` as `APP_BASE_URL`, and register its
+`/auth/google/callback` URL as the OAuth redirect URI. Serve keeps the app
+available only to devices on your tailnet; the browser completing sign-in
+must be connected to that tailnet. Google must accept the Tailscale hostname
+as an authorized redirect/domain for the OAuth project.
 
 ## Configure and run
 
@@ -64,8 +62,8 @@ chmod 600 .env
 nano .env
 ```
 
-Set `APP_BASE_URL` and paste in the Google OAuth client ID/secret, Gemini API
-key, and a persistent token-encryption key. Generate the encryption key once
+Set `APP_BASE_URL`, Google OAuth client ID/secret, Gemini API key, and a
+persistent token-encryption key. Generate the encryption key once
 with `openssl rand -hex 32`; save it in `.env` and do not change it later, or
 the app will no longer be able to decrypt saved Google tokens.
 
@@ -80,7 +78,8 @@ node server.mjs
 
 Open the `APP_BASE_URL` HTTPS address on the Chromebook and sign in with an
 account listed as a Google Cloud test user. Select **Connect Gmail, Drive,
-Docs, Sheets, & Calendar** and accept the Google consent screen.
+Docs, Sheets, & Calendar** and accept the Google consent screen. Google
+redirects the browser to the registered callback after authorization.
 
 ## What the first integration slice can do
 
@@ -91,10 +90,16 @@ Docs, Sheets, & Calendar** and accept the Google consent screen.
 - Ask the coach to send an email, create a Drive text file or Google Doc,
   append to a Doc, write a Sheets range, or create a Calendar event. These
   actions are queued for explicit approval; rejecting them prevents the write.
+- Start a bounded autonomous run on one task. The persistent worker can plan,
+  add useful task steps, use Google reads, and continue after approvals or
+  user answers without keeping the browser open. Each run is limited to 10
+  minutes, 12 Gemini turns, and 20 tool calls; cancel it at any time.
 - View Gemini status and errors at `/diagnostics`.
 
+Google writes still require explicit approval, even during an autonomous run.
 The integration set is an initial, bounded set of operations rather than every
-endpoint in every Google product. It never silently performs a Google write.
+endpoint in every Google product. The agent cannot execute arbitrary code or
+silently perform a Google write.
 Data is stored encrypted in `data/store.json` on the Pi, excluded from Git, and
 should be backed up securely. The encryption key and `.env` file are also
 excluded. Losing the encryption key makes the stored data unreadable.
@@ -116,7 +121,8 @@ Do not overwrite `.env` or `data/store.json` while updating.
 
 ## Development checks
 
-Run the end-to-end account, persistence, Workspace-read, and approval tests
+Run the end-to-end account, persistence, OAuth callback, Workspace-read,
+approval, and autonomous-run tests
 with:
 
 ```sh

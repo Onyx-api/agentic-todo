@@ -12,6 +12,7 @@ let geminiReplies = [];
 let apiWrites = 0;
 const googleReads = [];
 const googleWriteCalls = [];
+let lastOAuthTokenBody = "";
 let lastGeminiInput = "";
 let server;
 let baseUrl;
@@ -29,8 +30,11 @@ function responseText(value) {
 globalThis.fetch = async (input, options = {}) => {
   const url = String(input);
   if (url === "https://oauth2.googleapis.com/token") {
-    const code = new URLSearchParams(options.body).get("code") || "";
-    profileSub = code.includes("user-b") ? "google-user-b" : "google-user-a";
+    const params = new URLSearchParams(options.body);
+    lastOAuthTokenBody = options.body;
+    const code = params.get("code") || "";
+    if (code.includes("user-b") || code.includes("workspace-user-b")) profileSub = "google-user-b";
+    else if (code.includes("user-a") || code.includes("workspace-a")) profileSub = "google-user-a";
     return new Response(JSON.stringify({
       access_token: `access-${profileSub}`,
       refresh_token: `refresh-${profileSub}`,
@@ -121,6 +125,16 @@ async function request(path, options = {}) {
   return nativeFetch(`${baseUrl}${path}`, options);
 }
 
+async function waitForRun(runId, statuses, cookie = cookiesA) {
+  for (let attempt = 0; attempt < 100; attempt++) {
+    const response = await request("/api/runs", { headers: { cookie } });
+    const run = (await response.json()).runs.find((item) => item.id === runId);
+    if (run && statuses.includes(run.status)) return run;
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+  assert.fail(`Run ${runId} did not reach ${statuses.join(" or ")}`);
+}
+
 function cookieFrom(headers, name) {
   const cookies = headers.getSetCookie ? headers.getSetCookie() : [headers.get("set-cookie") || ""];
   return cookies.find((cookie) => cookie.startsWith(`${name}=`))?.split(";")[0] || "";
@@ -130,12 +144,20 @@ async function signIn(suffix) {
   const start = await request("/auth/google/signin", { redirect: "manual" });
   assert.equal(start.status, 302);
   const stateCookie = cookieFrom(start.headers, "focus_oauth_state");
-  const state = new URL(start.headers.get("location")).searchParams.get("state");
+  const authorizationUrl = new URL(start.headers.get("location"));
+  const state = authorizationUrl.searchParams.get("state");
+  assert.equal(authorizationUrl.searchParams.get("redirect_uri"), `${baseUrl}/auth/google/callback`);
+  assert.equal(authorizationUrl.searchParams.get("code_challenge_method"), "S256");
   const callback = await request(`/auth/google/callback?state=${state}&code=login-${suffix}`, {
     redirect: "manual",
     headers: { cookie: stateCookie },
   });
   assert.equal(callback.status, 302);
+  assert.equal(new URL(callback.headers.get("location"), baseUrl).pathname, "/");
+  const oauthBody = new URLSearchParams(lastOAuthTokenBody);
+  assert.equal(oauthBody.get("redirect_uri"), `${baseUrl}/auth/google/callback`);
+  assert.equal(oauthBody.get("client_secret"), "oauth-placeholder");
+  assert.ok(oauthBody.get("code_verifier"));
   return cookieFrom(callback.headers, "focus_session");
 }
 
@@ -166,8 +188,16 @@ after(async () => {
 });
 
 test("Google sign-in isolates accounts and persists tasks", async () => {
+  const landing = await request("/");
+  assert.equal(landing.status, 200);
+  const landingHtml = await landing.text();
+  assert.match(landingHtml, /href="\/auth\/google\/signin"/);
+  assert.match(landingHtml, /run-task/);
   const unauthenticated = await request("/api/tasks");
   assert.equal(unauthenticated.status, 401);
+  const invalidCallback = await request("/auth/google/callback", { redirect: "manual" });
+  assert.equal(invalidCallback.status, 302);
+  assert.match(invalidCallback.headers.get("location"), /oauth_state_expired/);
 
   cookiesA = await signIn("user-a");
   const session = await request("/api/session", { headers: { cookie: cookiesA } });
@@ -207,6 +237,7 @@ test("Google reads can inform replies and writes require one-time approval", asy
     redirect: "manual",
     headers: { cookie: cookiesA },
   });
+  assert.equal(wrongAccountConnect.status, 302);
   const wrongStateCookie = cookieFrom(wrongAccountConnect.headers, "focus_oauth_state");
   const wrongState = new URL(wrongAccountConnect.headers.get("location")).searchParams.get("state");
   const wrongIdentity = await request(`/auth/google/callback?state=${wrongState}&code=workspace-user-b`, {
@@ -226,7 +257,7 @@ test("Google reads can inform replies and writes require one-time approval", asy
     redirect: "manual",
     headers: { cookie: `${cookiesA}; ${stateCookie}` },
   });
-  assert.equal(callback.status, 302);
+  assert.match(callback.headers.get("location"), /google=connected/);
 
   geminiReplies = [
     { reply: "I’ll search your mail.", steps: [], actions: [{ name: "gmail.search", arguments: { query: "from:manager" } }] },
@@ -315,6 +346,95 @@ test("Google reads can inform replies and writes require one-time approval", asy
     assert.ok(apiWrites > writesBeforeApproval, `Google write did not execute for ${proposal.name}`);
     assert.ok(googleWriteCalls.length > index);
   }
+
+  geminiReplies = [
+    {
+      reply: "I’ll check the latest email before drafting the summary.",
+      steps: ["Confirm the report status"],
+      actions: [{ name: "gmail.search", arguments: { query: "from:manager" } }],
+    },
+    {
+      reply: "The email confirms the report is ready. I added a draft step.",
+      steps: ["Draft a concise report summary"],
+      actions: [],
+    },
+  ];
+  const runResponse = await request("/api/runs", {
+    method: "POST",
+    headers: { ...origin, cookie: cookiesA, "content-type": "application/json" },
+    body: JSON.stringify({ taskId: "task-1" }),
+  });
+  assert.equal(runResponse.status, 202);
+  const runId = (await runResponse.json()).run.id;
+  const finishedRun = await waitForRun(runId, ["completed", "failed"]);
+  assert.equal(finishedRun.status, "completed", finishedRun.error);
+  assert.equal(finishedRun.modelTurns, 2);
+  assert.equal(finishedRun.toolCalls, 1);
+  assert.match(lastGeminiInput, /The report is ready\./);
+  const updatedTasks = await request("/api/tasks", { headers: { cookie: cookiesA } });
+  assert.ok((await updatedTasks.json()).tasks[0].steps.some((step) =>
+    step.title === "Draft a concise report summary",
+  ));
+
+  geminiReplies = [
+    {
+      reply: "I prepared a Drive file and need approval before creating it.",
+      steps: [],
+      actions: [{ name: "drive.create", arguments: { name: "run-output.txt", content: "Verified report summary." } }],
+    },
+    { reply: "The approved file was created.", steps: [], actions: [] },
+  ];
+  const writeRunResponse = await request("/api/runs", {
+    method: "POST",
+    headers: { ...origin, cookie: cookiesA, "content-type": "application/json" },
+    body: JSON.stringify({ taskId: "task-1" }),
+  });
+  assert.equal(writeRunResponse.status, 202);
+  const writeRunId = (await writeRunResponse.json()).run.id;
+  const waitingRun = await waitForRun(writeRunId, ["waiting_approval", "failed"]);
+  assert.equal(waitingRun.status, "waiting_approval", waitingRun.error);
+  const pendingActionsResponse = await request("/api/actions", { headers: { cookie: cookiesA } });
+  const runAction = (await pendingActionsResponse.json()).actions.find((action) =>
+    action.status === "pending" && action.summary.includes("run-output.txt"),
+  );
+  assert.ok(runAction);
+  const writesBeforeRunApproval = apiWrites;
+  const runApproved = await request(`/api/actions/${runAction.id}/approve`, {
+    method: "POST",
+    headers: { ...origin, cookie: cookiesA },
+  });
+  assert.equal(runApproved.status, 200);
+  assert.equal(apiWrites, writesBeforeRunApproval + 1);
+  const resumedRun = await waitForRun(writeRunId, ["completed", "failed"]);
+  assert.equal(resumedRun.status, "completed", resumedRun.error);
+
+  geminiReplies = [
+    { reply: "Which date should I use for the review event?", steps: [], actions: [], needs_input: true },
+    { reply: "I have enough information to continue.", steps: [], actions: [], needs_input: false },
+  ];
+  const questionRunResponse = await request("/api/runs", {
+    method: "POST",
+    headers: { ...origin, cookie: cookiesA, "content-type": "application/json" },
+    body: JSON.stringify({ taskId: "task-1" }),
+  });
+  const questionRunId = (await questionRunResponse.json()).run.id;
+  const questionRun = await waitForRun(questionRunId, ["needs_input", "failed"]);
+  assert.equal(questionRun.status, "needs_input", questionRun.error);
+  const duplicateRun = await request("/api/runs", {
+    method: "POST",
+    headers: { ...origin, cookie: cookiesA, "content-type": "application/json" },
+    body: JSON.stringify({ taskId: "task-1" }),
+  });
+  assert.equal(duplicateRun.status, 409);
+  const answer = await request(`/api/runs/${questionRunId}/resume`, {
+    method: "POST",
+    headers: { ...origin, cookie: cookiesA, "content-type": "application/json" },
+    body: JSON.stringify({ message: "Use January 10 at 2 PM." }),
+  });
+  assert.equal(answer.status, 202);
+  const answeredRun = await waitForRun(questionRunId, ["completed", "failed"]);
+  assert.equal(answeredRun.status, "completed", answeredRun.error);
+  assert.match(lastGeminiInput, /January 10 at 2 PM/);
 
   const crossOrigin = await request("/api/tasks", {
     method: "PUT",

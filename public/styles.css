@@ -44,7 +44,7 @@ button { cursor: pointer; }
 .more { margin-left: auto; color: #999; letter-spacing: 2px; }
 .integrations { margin-top: 24px; }
 .integrations p { padding: 0 10px; color: #8d8985; font-size: 10px; line-height: 1.5; }
-.connect-google, .disconnect-google { display: block; margin: 0 8px; border: 0; padding: 7px 9px; border-radius: 6px; background: #f1eff9; color: #6d60ad; text-decoration: none; font-size: 10px; line-height: 1.5; }
+.connect-google, .disconnect-google { display: block; margin: 0 8px; border: 0; padding: 7px 9px; border-radius: 6px; background: #f1eff9; color: #6d60ad; text-align: left; text-decoration: none; font-size: 10px; line-height: 1.5; }
 .disconnect-google { background: transparent; padding-left: 0; color: #9c7066; }
 .account-email { color: #77747a; font-size: 10px; }
 .sign-out-button { border: 1px solid #e8e5e0; border-radius: 6px; padding: 6px 9px; background: #fff; color: #6f6b68; font-size: 10px; }
@@ -141,6 +141,8 @@ input::placeholder { color: #b5b2ae; }
 .step-row.done .step-check { border-color: #91b29d; background: #91b29d; }
 .complete-task { margin-top: 16px; width: 100%; border: 0; border-radius: 7px; padding: 10px; background: #f1eff9; color: #7063b2; font-size: 10px; font-weight: 600; }
 .complete-task span { margin-right: 5px; }
+.run-task { margin-top: 15px; width: 100%; border: 0; border-radius: 7px; padding: 10px; background: #8174c7; color: #fff; font-size: 10px; font-weight: 600; }
+.run-task:disabled { opacity: .55; cursor: wait; }
 .coach-card { padding: 15px 16px 10px; }
 .coach-header { display: flex; align-items: center; gap: 9px; padding-bottom: 12px; border-bottom: 1px solid #f0eeeb; }
 .coach-avatar { display: grid; place-items: center; width: 30px; height: 30px; border-radius: 10px; background: #f1eefb; color: #8174c7; font-size: 19px; }
@@ -170,6 +172,13 @@ input::placeholder { color: #b5b2ae; }
 .pending-action button { margin-right: 7px; border: 0; border-radius: 5px; padding: 7px 9px; background: #8174c7; color: #fff; font-size: 9px; }
 .pending-action button + button { background: #eeeae6; color: #625e59; }
 .pending-action button:disabled { opacity: .6; }
+.autonomous-run { margin: 0 0 10px; padding: 11px; border: 1px solid #e9e5f4; border-radius: 8px; background: #fbfaff; color: #615b70; font-size: 10px; }
+.autonomous-run > strong { color: #6f63ac; }
+.autonomous-run > p { margin: 6px 0 0; color: #77747a; line-height: 1.5; white-space: pre-wrap; }
+.autonomous-run form { display: flex; gap: 6px; margin-top: 9px; }
+.autonomous-run input { min-width: 0; flex: 1; border: 1px solid #eae8e4; border-radius: 5px; padding: 7px; }
+.autonomous-run button { border: 0; border-radius: 5px; padding: 7px 9px; background: #8174c7; color: #fff; font-size: 9px; }
+.autonomous-run .run-cancel { margin-top: 8px; background: #eeeae6; color: #625e59; }
 .coach-input { display: flex; align-items: center; gap: 7px; border: 1px solid #eae8e4; border-radius: 7px; padding: 5px 5px 5px 10px; }
 .coach-input input { font-size: 10px; }
 .coach-input button { flex: 0 0 25px; width: 25px; height: 25px; border: 0; border-radius: 6px; background: #8174c7; color: white; font-size: 16px; line-height: 1; }
