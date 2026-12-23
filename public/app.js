@@ -308,7 +308,7 @@ function renderRun(run) {
   elements["run-status-text"].textContent = `${run.status.replaceAll("_", " ")} — ${details}`;
   elements["run-reply"].textContent = run.error || run.reply || "";
   elements["run-answer-form"].hidden = run.status !== "needs_input";
-  elements["run-cancel"].hidden = !["queued", "running", "waiting_approval", "needs_input"].includes(run.status);
+  elements["cancel-run"].hidden = !["queued", "running", "waiting_approval", "needs_input"].includes(run.status);
   if (run.status === "completed" || run.status === "failed" || run.status === "cancelled") {
     elements["run-task"].disabled = false;
   }

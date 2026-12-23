@@ -187,6 +187,16 @@ after(async () => {
   await rm(dataDirectory, { recursive: true, force: true });
 });
 
+test("frontend element lookups exist in the HTML", async () => {
+  const [html, app] = await Promise.all([
+    readFile(new URL("../public/index.html", import.meta.url), "utf8"),
+    readFile(new URL("../public/app.js", import.meta.url), "utf8"),
+  ]);
+  const ids = new Set([...html.matchAll(/\bid="([^"]+)"/g)].map((match) => match[1]));
+  const lookups = [...app.matchAll(/elements\["([^"]+)"\]/g)].map((match) => match[1]);
+  for (const id of lookups) assert.ok(ids.has(id), `JavaScript references missing HTML id: ${id}`);
+});
+
 test("Google sign-in isolates accounts and persists tasks", async () => {
   const landing = await request("/");
   assert.equal(landing.status, 200);
