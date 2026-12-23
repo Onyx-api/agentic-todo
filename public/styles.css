@@ -156,10 +156,20 @@ input::placeholder { color: #b5b2ae; }
 .suggestion-chips { display: flex; gap: 6px; flex-wrap: wrap; }
 .suggestion-chips button { border: 1px solid #eeebf7; border-radius: 20px; padding: 6px 9px; color: #8276bd; background: #fbfaff; font-size: 9px; }
 .chat-messages { display: flex; flex-direction: column; gap: 10px; padding: 11px 0; }
+.tool-results { display: flex; flex-direction: column; gap: 8px; padding-bottom: 9px; }
+.tool-results details { padding: 9px 10px; border: 1px solid #e9e5f4; border-radius: 8px; background: #fbfaff; color: #615b70; font-size: 10px; }
+.tool-results summary { color: #6f63ac; font-weight: 600; cursor: pointer; }
+.tool-result-email { padding-top: 9px; }
+.tool-result-email + .tool-result-email { margin-top: 8px; border-top: 1px solid #e9e5f4; }
+.tool-result-email strong { display: block; color: #55515e; }
+.tool-result-email p { margin: 4px 0 0; color: #77747a; line-height: 1.5; overflow-wrap: anywhere; }
+.tool-result-email details { margin-top: 6px; padding: 0; border: 0; background: transparent; }
+.tool-result-email details summary { color: #8276bd; font-weight: 500; }
 .chat-message { max-width: 90%; border-radius: 9px; padding: 8px 10px; font-size: 10px; line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere; }
 .chat-message.user { align-self: flex-end; background: #f1eff9; color: #6659a9; }
 .chat-message.assistant { align-self: flex-start; background: #f7f6f3; color: #5f5c60; }
 .suggested-steps { border: 1px solid #ebe8f5; background: #fbfaff; border-radius: 8px; padding: 10px; margin: 0 0 11px; }
+.suggested-steps details > summary { color: #6f63ac; font-size: 9px; font-weight: 600; cursor: pointer; }
 .suggested-steps strong { display: block; color: #6f63ac; font-size: 9px; margin-bottom: 6px; }
 .suggested-steps ul { padding-left: 16px; margin: 0 0 9px; color: #76727d; font-size: 9px; line-height: 1.7; }
 .suggested-steps button { border: 0; border-radius: 5px; padding: 6px 8px; background: #8174c7; color: white; font-size: 9px; }

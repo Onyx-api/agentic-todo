@@ -279,7 +279,10 @@ test("Google reads can inform replies and writes require one-time approval", asy
     body: JSON.stringify({ taskId: "task-1", task: "Prepare report", steps: [], message: "Check my email", history: [] }),
   });
   assert.equal(readResponse.status, 200);
-  assert.equal((await readResponse.json()).reply, "Your manager says the report is ready.");
+  const readPayload = await readResponse.json();
+  assert.equal(readPayload.reply, "Your manager says the report is ready.");
+  assert.equal(readPayload.toolResults[0].action, "gmail.search");
+  assert.equal(readPayload.toolResults[0].result.messages.length, 1);
   assert.match(lastGeminiInput, /The report is ready\./);
 
   const readCases = [
@@ -382,9 +385,21 @@ test("Google reads can inform replies and writes require one-time approval", asy
   assert.equal(finishedRun.toolCalls, 1);
   assert.match(lastGeminiInput, /The report is ready\./);
   const updatedTasks = await request("/api/tasks", { headers: { cookie: cookiesA } });
-  assert.ok((await updatedTasks.json()).tasks[0].steps.some((step) =>
-    step.title === "Draft a concise report summary",
-  ));
+  assert.deepEqual((await updatedTasks.json()).tasks[0].steps, []);
+
+  geminiReplies = [
+    { reply: "I can continue by checking the report source.", steps: [], actions: [] },
+  ];
+  const continuedRunResponse = await request("/api/runs", {
+    method: "POST",
+    headers: { ...origin, cookie: cookiesA, "content-type": "application/json" },
+    body: JSON.stringify({ taskId: "task-1" }),
+  });
+  assert.equal(continuedRunResponse.status, 202);
+  const continuedRunId = (await continuedRunResponse.json()).run.id;
+  const continuedRun = await waitForRun(continuedRunId, ["completed", "failed"]);
+  assert.equal(continuedRun.status, "completed", continuedRun.error);
+  assert.match(lastGeminiInput, /The email confirms the report is ready/);
 
   geminiReplies = [
     {

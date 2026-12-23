@@ -90,10 +90,11 @@ redirects the browser to the registered callback after authorization.
 - Ask the coach to send an email, create a Drive text file or Google Doc,
   append to a Doc, write a Sheets range, or create a Calendar event. These
   actions are queued for explicit approval; rejecting them prevents the write.
-- Start a bounded autonomous run on one task. The persistent worker can plan,
-  add useful task steps, use Google reads, and continue after approvals or
-  user answers without keeping the browser open. Each run is limited to 10
-  minutes, 12 Gemini turns, and 20 tool calls; cancel it at any time.
+- Start a bounded autonomous run on one task. The persistent worker can use
+  Google reads and continue after approvals or user answers without keeping
+  the browser open. Continue a finished run without marking the task complete.
+  Each run is limited to 10 minutes, 12 Gemini turns, and 20 tool calls;
+  cancel it at any time.
 - View Gemini status and errors at `/diagnostics`.
 
 Google writes still require explicit approval, even during an autonomous run.

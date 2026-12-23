@@ -6,7 +6,7 @@ const elements = Object.fromEntries(
     "add-step-toggle", "add-step-form", "new-step", "complete-task", "coach-form",
     "coach-message", "coach-body", "coach-welcome", "chat-messages", "suggested-steps",
     "agent-error", "send-message", "auth-gate", "auth-error", "app-shell", "account-email",
-    "sign-out", "google-status", "connect-google", "disconnect-google", "pending-actions",
+    "sign-out", "google-status", "connect-google", "disconnect-google", "pending-actions", "tool-results",
     "run-task", "autonomous-run", "run-status-text",
     "run-reply", "run-answer-form", "run-answer", "cancel-run",
   ].map((id) => [id, document.getElementById(id)]),
@@ -101,6 +101,7 @@ function resetConversation() {
   conversation = [];
   suggestedSteps = [];
   elements["chat-messages"].replaceChildren();
+  elements["tool-results"].replaceChildren();
   elements["suggested-steps"].hidden = true;
   elements["suggested-steps"].replaceChildren();
   elements["coach-welcome"].hidden = false;
@@ -216,8 +217,9 @@ function renderSuggestedSteps(steps) {
     container.hidden = true;
     return;
   }
-  const heading = document.createElement("strong");
-  heading.textContent = "Suggested steps";
+  const disclosure = document.createElement("details");
+  const heading = document.createElement("summary");
+  heading.textContent = `Suggested steps (${steps.length})`;
   const list = document.createElement("ul");
   for (const step of steps) {
     const item = document.createElement("li");
@@ -240,9 +242,58 @@ function renderSuggestedSteps(steps) {
     container.replaceChildren();
     addMessage("assistant", "Done — I added those steps to your task. You can edit or check them off as you go.");
   });
-  container.append(heading, list, button);
+  disclosure.append(heading, list, button);
+  container.append(disclosure);
   container.hidden = false;
   elements["coach-body"].scrollTop = elements["coach-body"].scrollHeight;
+}
+
+function renderToolResults(toolResults = []) {
+  const container = elements["tool-results"];
+  container.replaceChildren();
+  for (const toolResult of toolResults) {
+    if (toolResult.action !== "gmail.search") continue;
+    const details = document.createElement("details");
+    const messages = Array.isArray(toolResult.result?.messages) ? toolResult.result.messages : null;
+    const summary = document.createElement("summary");
+    summary.textContent = messages
+      ? `Gmail returned ${messages.length} matching ${messages.length === 1 ? "email" : "emails"}`
+      : "Gmail search did not complete";
+    details.append(summary);
+    if (toolResult.error) {
+      const error = document.createElement("p");
+      error.textContent = toolResult.error;
+      details.append(error);
+    } else if (messages) {
+      details.open = messages.length > 0;
+      for (const message of messages) {
+        const article = document.createElement("article");
+        article.className = "tool-result-email";
+        const subject = document.createElement("strong");
+        subject.textContent = message.subject || "(No subject)";
+        const metadata = document.createElement("p");
+        metadata.textContent = [message.from, message.date].filter(Boolean).join(" · ");
+        article.append(subject, metadata);
+        const snippet = message.snippet || message.body || "";
+        if (snippet) {
+          const preview = document.createElement("p");
+          preview.textContent = snippet;
+          article.append(preview);
+        }
+        if (message.body && message.snippet && message.body !== message.snippet) {
+          const bodyDetails = document.createElement("details");
+          const bodySummary = document.createElement("summary");
+          bodySummary.textContent = "Show message text";
+          const body = document.createElement("p");
+          body.textContent = message.body;
+          bodyDetails.append(bodySummary, body);
+          article.append(bodyDetails);
+        }
+        details.append(article);
+      }
+    }
+    container.append(details);
+  }
 }
 
 function renderActions(actions) {
@@ -303,10 +354,20 @@ function renderRun(run) {
   const panel = elements["autonomous-run"];
   panel.hidden = !run;
   elements["run-task"].disabled = Boolean(run && ["queued", "running", "waiting_approval", "needs_input"].includes(run.status));
+  elements["run-task"].textContent = !run
+    ? "Run this task independently"
+    : run.status === "completed"
+      ? "Continue this task with the agent"
+      : run.status === "failed" || run.status === "cancelled"
+        ? "Try agent run again"
+        : "Run this task independently";
   if (!run) return;
   const details = `${run.progress} · ${run.modelTurns}/${run.limits.maxModelTurns} model turns · ${run.toolCalls}/${run.limits.maxToolCalls} tool calls`;
   elements["run-status-text"].textContent = `${run.status.replaceAll("_", " ")} — ${details}`;
-  elements["run-reply"].textContent = run.error || run.reply || "";
+  const reply = run.error || run.reply || "";
+  elements["run-reply"].textContent = run.status === "completed"
+    ? `${reply}\n\nAgent run finished; your task remains open. Continue with the button above, or mark it complete when you are done.`
+    : reply;
   elements["run-answer-form"].hidden = run.status !== "needs_input";
   elements["cancel-run"].hidden = !["queued", "running", "waiting_approval", "needs_input"].includes(run.status);
   if (run.status === "completed" || run.status === "failed" || run.status === "cancelled") {
@@ -444,6 +505,7 @@ async function sendMessage(message) {
   elements["coach-welcome"].hidden = true;
   elements["agent-error"].hidden = true;
   elements["suggested-steps"].hidden = true;
+  elements["tool-results"].replaceChildren();
   addMessage("user", text);
   conversation.push({ role: "user", parts: [{ text }] });
   elements["coach-message"].value = "";
@@ -468,6 +530,7 @@ async function sendMessage(message) {
     addMessage("assistant", result.reply);
     conversation.push({ role: "model", parts: [{ text: result.reply }] });
     renderSuggestedSteps(result.steps);
+    renderToolResults(result.toolResults);
     await refreshActions();
   } catch (error) {
     elements["agent-error"].textContent = error.message || "Unable to reach the coach. Please try again.";
