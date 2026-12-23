@@ -3,28 +3,50 @@ const elements = Object.fromEntries(
     "task-count", "focus-title", "today-label", "task-list", "empty-state", "list-footer",
     "add-task-form", "new-task", "clear-completed", "focus-empty", "focus-active",
     "active-title", "close-focus", "progress-value", "progress-bar", "step-list",
-    "add-step-toggle", "add-step-form", "new-step", "complete-task", "coach-form",
-    "coach-message", "coach-body", "coach-welcome", "chat-messages", "suggested-steps",
-    "agent-error", "send-message", "auth-gate", "auth-error", "app-shell", "account-email",
-    "sign-out", "google-status", "connect-google", "disconnect-google", "pending-actions", "tool-results",
-    "run-task", "autonomous-run", "run-status-text",
-    "run-reply", "run-answer-form", "run-answer", "cancel-run",
+    "add-step-toggle", "add-step-form", "new-step", "complete-task", "task-agent-card",
+    "run-task-label", "run-header-meta", "enable-notifications", "agent-status-dot",
+    "coach-body", "autonomous-run", "run-status-text", "run-reply", "run-log",
+    "run-log-count", "run-log-list", "tool-results", "pending-actions", "run-controls",
+    "check-now-run", "cancel-run", "agent-error", "run-answer-form", "run-answer",
+    "send-message", "auth-gate", "auth-error", "app-shell", "account-email",
+    "sign-out", "google-status", "connect-google", "disconnect-google",
   ].map((id) => [id, document.getElementById(id)]),
 );
 
 const legacyStorageKey = "agentic-todo.tasks.v1";
+const livePollStatuses = new Set(["queued", "running", "waiting_approval"]);
+const activeRunStatuses = new Set(["queued", "running", "waiting_approval", "needs_input", "waiting"]);
+const notifyStatuses = new Set(["waiting_approval", "needs_input", "completed", "failed"]);
+
 let tasks = [];
 let activeId = null;
-let conversation = [];
-let suggestedSteps = [];
 let isSending = false;
 let saveQueue = Promise.resolve();
 let currentRun = null;
+let runsByTask = new Map();
 let runPollTimer = null;
+let lastRenderedActionsKey = "";
+let lastRenderedToolsKey = "";
+let lastRenderedLogKey = "";
+let hasLoadedRunsOnce = false;
+const lastKnownRunStatus = new Map();
+
+function localTimeZone() {
+  try {
+    return Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
+  } catch {
+    return "UTC";
+  }
+}
 
 function reportError(error) {
   elements["agent-error"].textContent = error.message || "Something went wrong.";
   elements["agent-error"].hidden = false;
+}
+
+function clearError() {
+  elements["agent-error"].hidden = true;
+  elements["agent-error"].textContent = "";
 }
 
 function saveTasks() {
@@ -62,6 +84,53 @@ function escapeHtml(value) {
   })[char]);
 }
 
+function formatClock(timestamp) {
+  if (!timestamp) return "";
+  return new Intl.DateTimeFormat(undefined, { hour: "numeric", minute: "2-digit" }).format(new Date(timestamp));
+}
+
+function runBadgeInfo(run) {
+  if (!run) return null;
+  if (run.status === "queued" || run.status === "running") return { label: "Working", cls: "is-working" };
+  if (run.status === "waiting_approval") return { label: "Approve", cls: "is-approval" };
+  if (run.status === "needs_input") return { label: "Needs you", cls: "is-input" };
+  if (run.status === "waiting") return { label: "Waiting", cls: "is-waiting" };
+  if (run.status === "failed") return { label: "Error", cls: "is-failed" };
+  return null;
+}
+
+function updateNotificationButton() {
+  const supported = "Notification" in window;
+  elements["enable-notifications"].hidden = !supported || Notification.permission !== "default";
+}
+
+function maybeNotifyRunChange(run) {
+  if (!("Notification" in window) || Notification.permission !== "granted") return;
+  const task = tasks.find((item) => item.id === run.taskId);
+  const title = task ? task.title : "Task agent";
+  const bodies = {
+    waiting_approval: "Approval needed before making a Google change.",
+    needs_input: run.reply || "The agent has a question for you.",
+    completed: run.reply || "Agent run finished.",
+    failed: run.error || "Agent run stopped with an error.",
+  };
+  const body = bodies[run.status];
+  if (!body) return;
+  try {
+    const notification = new Notification(title, {
+      body: body.slice(0, 180),
+      tag: `focus-run-${run.id}-${run.status}`,
+    });
+    notification.onclick = () => {
+      window.focus();
+      if (task && !task.done) setFocus(task.id);
+      notification.close();
+    };
+  } catch {
+    // Ignore notification errors in restricted browser contexts.
+  }
+}
+
 function render() {
   const active = currentTask();
   elements["task-count"].textContent = String(tasks.filter((task) => !task.done).length);
@@ -71,14 +140,28 @@ function render() {
   elements["focus-empty"].hidden = Boolean(active);
   elements["focus-active"].hidden = !active;
   elements["close-focus"].hidden = !active;
+  elements["task-agent-card"].hidden = !active;
+
   elements["task-list"].innerHTML = tasks.map((task) => {
     const activeClass = task.id === activeId ? " is-active" : "";
     const doneClass = task.done ? " is-done" : "";
     const stepCount = task.steps?.length || 0;
+    const badge = !task.done ? runBadgeInfo(runsByTask.get(task.id)) : null;
+    const badgeHtml = badge
+      ? `<span class="task-agent-badge ${badge.cls}">${badge.label}</span>`
+      : "";
+    const metaText = task.done
+      ? "Done"
+      : task.id === activeId
+        ? "In focus"
+        : stepCount
+          ? `${stepCount} ${stepCount === 1 ? "step" : "steps"}`
+          : "Open";
     return `<div class="task-row${activeClass}${doneClass}">
       <button class="task-open" type="button" data-action="${task.done ? "reopen" : "focus"}" data-id="${escapeHtml(task.id)}" aria-label="${task.done ? "Reopen" : "Focus on"} ${escapeHtml(task.title)}">${task.done ? "✓" : ""}</button>
       <button class="task-name" type="button" data-action="${task.done ? "reopen" : "focus"}" data-id="${escapeHtml(task.id)}">${escapeHtml(task.title)}</button>
-      <span class="task-meta">${task.done ? "Done" : task.id === activeId ? "In focus" : stepCount ? `${stepCount} ${stepCount === 1 ? "step" : "steps"}` : "Open"}</span>
+      ${badgeHtml}
+      <span class="task-meta">${metaText}</span>
       <button class="delete-task" type="button" data-action="delete" data-id="${escapeHtml(task.id)}" aria-label="Delete ${escapeHtml(task.title)}">×</button>
     </div>`;
   }).join("");
@@ -97,24 +180,26 @@ function render() {
   }
 }
 
-function resetConversation() {
-  conversation = [];
-  suggestedSteps = [];
-  elements["chat-messages"].replaceChildren();
+function resetTaskAgentView() {
+  lastRenderedActionsKey = "";
+  lastRenderedToolsKey = "";
+  lastRenderedLogKey = "";
   elements["tool-results"].replaceChildren();
-  elements["suggested-steps"].hidden = true;
-  elements["suggested-steps"].replaceChildren();
-  elements["coach-welcome"].hidden = false;
-  elements["agent-error"].hidden = true;
-  elements["agent-error"].textContent = "";
+  elements["pending-actions"].replaceChildren();
+  elements["run-log-list"].replaceChildren();
+  elements["run-log"].hidden = true;
+  elements["run-log"].open = false;
+  clearError();
 }
 
 function setFocus(id) {
   activeId = id;
   tasks = tasks.map((task) => ({ ...task, active: task.id === id }));
   persistTasks();
-  resetConversation();
+  resetTaskAgentView();
   render();
+  const task = currentTask();
+  renderRun(task ? runsByTask.get(task.id) || null : null);
   refreshRuns().catch(reportError);
 }
 
@@ -147,7 +232,8 @@ elements["task-list"].addEventListener("click", (event) => {
     tasks = tasks.filter((item) => item.id !== id);
     if (activeId === id) {
       activeId = null;
-      resetConversation();
+      resetTaskAgentView();
+      renderRun(null);
     }
     persistTasks();
     render();
@@ -155,6 +241,7 @@ elements["task-list"].addEventListener("click", (event) => {
 });
 
 elements["close-focus"].addEventListener("click", () => setFocus(null));
+
 elements["clear-completed"].addEventListener("click", () => {
   tasks = tasks.filter((task) => !task.done);
   persistTasks();
@@ -196,59 +283,46 @@ elements["complete-task"].addEventListener("click", () => {
   activeId = null;
   tasks = tasks.map((item) => ({ ...item, active: false }));
   persistTasks();
-  resetConversation();
+  resetTaskAgentView();
+  renderRun(null);
   render();
   refreshRuns().catch(reportError);
 });
 
-function addMessage(role, text) {
-  const message = document.createElement("div");
-  message.className = `chat-message ${role}`;
-  message.textContent = text;
-  elements["chat-messages"].append(message);
-  elements["coach-body"].scrollTop = elements["coach-body"].scrollHeight;
-}
+elements["enable-notifications"].addEventListener("click", async () => {
+  if (!("Notification" in window)) return;
+  try {
+    await Notification.requestPermission();
+  } finally {
+    updateNotificationButton();
+  }
+});
 
-function renderSuggestedSteps(steps) {
-  suggestedSteps = steps;
-  const container = elements["suggested-steps"];
-  container.replaceChildren();
-  if (!steps.length) {
-    container.hidden = true;
-    return;
+function renderRunLog(log = []) {
+  const signature = JSON.stringify(log);
+  if (signature === lastRenderedLogKey) return;
+  lastRenderedLogKey = signature;
+
+  elements["run-log-count"].textContent = String(log.length);
+  elements["run-log"].hidden = log.length === 0;
+  elements["run-log-list"].replaceChildren();
+  for (const entry of log) {
+    const li = document.createElement("li");
+    const time = document.createElement("span");
+    time.className = "run-log-time";
+    time.textContent = formatClock(entry.at);
+    const text = document.createElement("span");
+    text.textContent = entry.text || "";
+    li.append(time, text);
+    elements["run-log-list"].append(li);
   }
-  const disclosure = document.createElement("details");
-  const heading = document.createElement("summary");
-  heading.textContent = `Suggested steps (${steps.length})`;
-  const list = document.createElement("ul");
-  for (const step of steps) {
-    const item = document.createElement("li");
-    item.textContent = step;
-    list.append(item);
-  }
-  const button = document.createElement("button");
-  button.type = "button";
-  button.textContent = "Add steps to my task";
-  button.addEventListener("click", () => {
-    const task = currentTask();
-    if (!task) return;
-    const known = new Set(task.steps.map((step) => step.title.toLowerCase()));
-    task.steps.push(...suggestedSteps
-      .filter((step) => !known.has(step.toLowerCase()))
-      .map((title) => ({ id: makeId(), title, done: false })));
-    persistTasks();
-    render();
-    container.hidden = true;
-    container.replaceChildren();
-    addMessage("assistant", "Done — I added those steps to your task. You can edit or check them off as you go.");
-  });
-  disclosure.append(heading, list, button);
-  container.append(disclosure);
-  container.hidden = false;
-  elements["coach-body"].scrollTop = elements["coach-body"].scrollHeight;
 }
 
 function renderToolResults(toolResults = []) {
+  const signature = JSON.stringify(toolResults);
+  if (signature === lastRenderedToolsKey) return;
+  lastRenderedToolsKey = signature;
+
   const container = elements["tool-results"];
   container.replaceChildren();
   for (const toolResult of toolResults) {
@@ -304,6 +378,10 @@ function renderToolResults(toolResults = []) {
 }
 
 function renderActions(actions) {
+  const signature = JSON.stringify(actions.map((a) => [a.id, a.status, a.result, a.arguments]));
+  if (signature === lastRenderedActionsKey) return;
+  lastRenderedActionsKey = signature;
+
   const container = elements["pending-actions"];
   container.replaceChildren();
   for (const action of actions) {
@@ -317,20 +395,52 @@ function renderActions(actions) {
     const details = document.createElement("pre");
     details.textContent = JSON.stringify(action.arguments, null, 2);
     card.append(title, status, details);
+
     if (action.status === "pending") {
+      const buttonRow = document.createElement("div");
+      buttonRow.className = "pending-action-buttons";
+
       const approve = document.createElement("button");
       approve.type = "button";
+      approve.className = "action-approve";
       approve.textContent = "Approve and run";
       approve.dataset.actionId = action.id;
       approve.dataset.decision = "approve";
+
+      const correct = document.createElement("button");
+      correct.type = "button";
+      correct.className = "action-secondary";
+      correct.textContent = "Request a change";
+      correct.dataset.correctToggle = action.id;
+
       const reject = document.createElement("button");
       reject.type = "button";
+      reject.className = "action-secondary";
       reject.textContent = "Reject";
       reject.dataset.actionId = action.id;
       reject.dataset.decision = "reject";
-      card.append(approve, reject);
+
+      buttonRow.append(approve, correct, reject);
+
+      const correctionForm = document.createElement("form");
+      correctionForm.className = "action-correction-form";
+      correctionForm.hidden = true;
+      correctionForm.dataset.correctionFor = action.id;
+      const correction = document.createElement("textarea");
+      correction.required = true;
+      correction.maxLength = 2000;
+      correction.rows = 2;
+      correction.placeholder = "What should the agent change in this proposal?";
+      correction.setAttribute("aria-label", "Correction instructions");
+      const submitCorrection = document.createElement("button");
+      submitCorrection.type = "submit";
+      submitCorrection.textContent = "Revise proposal";
+      correctionForm.append(correction, submitCorrection);
+
+      card.append(buttonRow, correctionForm);
     } else if (action.result) {
       const result = document.createElement("p");
+      result.className = "pending-action-result";
       result.textContent = action.result;
       card.append(result);
     }
@@ -339,14 +449,20 @@ function renderActions(actions) {
 }
 
 async function refreshActions() {
-  const response = await fetch("/api/actions");
+  const requestedTaskId = currentTask()?.id || null;
+  if (!requestedTaskId) {
+    renderActions([]);
+    return;
+  }
+  const response = await fetch("/api/actions", { cache: "no-store" });
   const result = await response.json();
   if (!response.ok) throw new Error(result.error || "Could not load Google action approvals.");
-  renderActions(result.actions);
+  if ((currentTask()?.id || null) !== requestedTaskId) return;
+  renderActions(result.actions.filter((action) => action.taskId === requestedTaskId));
 }
 
 async function refreshGoogleStatus() {
-  const response = await fetch("/api/google/status");
+  const response = await fetch("/api/google/status", { cache: "no-store" });
   const result = await response.json();
   if (!response.ok) throw new Error(result.error || "Could not check Google connection.");
   elements["google-status"].textContent = result.connected
@@ -356,134 +472,279 @@ async function refreshGoogleStatus() {
   elements["disconnect-google"].hidden = !result.connected;
 }
 
+function updateInputAvailability() {
+  const task = currentTask();
+  const isBusy = Boolean(currentRun && livePollStatuses.has(currentRun.status));
+  elements["run-answer"].disabled = !task || isBusy || isSending;
+  elements["send-message"].disabled = !task || isBusy || isSending;
+}
+
 function renderRun(run) {
   currentRun = run;
-  const panel = elements["autonomous-run"];
-  panel.hidden = !run;
-  elements["run-task"].disabled = Boolean(run && ["queued", "running", "waiting_approval", "needs_input"].includes(run.status));
-  elements["run-task"].textContent = !run
-    ? "Run this task independently"
-    : run.status === "completed"
-      ? "Continue this task with the agent"
-      : run.status === "failed" || run.status === "cancelled"
-        ? "Try agent run again"
-        : "Run this task independently";
-  if (!run) return;
-  const details = `${run.progress} · ${run.modelTurns}/${run.limits.maxModelTurns} model turns · ${run.toolCalls}/${run.limits.maxToolCalls} tool calls`;
-  elements["run-status-text"].textContent = `${run.status.replaceAll("_", " ")} — ${details}`;
-  const reply = run.error || run.reply || "";
-  elements["run-reply"].textContent = run.status === "completed"
-    ? `${reply}\n\nAgent run finished; your task remains open. Continue with the button above, or mark it complete when you are done.`
-    : reply;
-  elements["run-answer-form"].hidden = run.status !== "needs_input";
-  elements["cancel-run"].hidden = !["queued", "running", "waiting_approval", "needs_input"].includes(run.status);
-  if (run.status === "completed" || run.status === "failed" || run.status === "cancelled") {
-    elements["run-task"].disabled = false;
+  const task = currentTask();
+  const dot = elements["agent-status-dot"];
+  dot.className = "online-dot";
+
+  elements["run-task-label"].textContent = task ? task.title : "Task agent";
+
+  if (!run) {
+    elements["run-header-meta"].textContent = "Work panel for this task · Gemini";
+    elements["run-status-text"].textContent = task ? "Ready when you are." : "Choose a task to start.";
+    elements["run-reply"].textContent = "";
+    elements["check-now-run"].hidden = true;
+    elements["cancel-run"].hidden = true;
+    elements["run-controls"].hidden = true;
+    elements["send-message"].textContent = "Run";
+    elements["run-answer"].placeholder = "Optional details for the agent, or press Run…";
+    dot.title = "Ready";
+    renderRunLog([]);
+    renderToolResults([]);
+    updateInputAvailability();
+    return;
+  }
+
+  elements["run-header-meta"].textContent =
+    `${run.modelTurns}/${run.limits.maxModelTurns} turns · ${run.toolCalls}/${run.limits.maxToolCalls} tool calls`;
+
+  const nextCheckNote = run.status === "waiting" && run.nextCheckAt
+    ? ` · next check ~${formatClock(run.nextCheckAt)}`
+    : "";
+  const statusLabel = run.status.replaceAll("_", " ");
+  elements["run-status-text"].textContent = `${statusLabel} — ${run.progress}${nextCheckNote}`;
+  elements["run-reply"].textContent = run.error || run.reply || "";
+
+  if (run.status === "queued" || run.status === "running") {
+    dot.classList.add("is-working");
+    dot.title = "Working";
+  } else if (run.status === "waiting_approval" || run.status === "needs_input") {
+    dot.classList.add("is-attention");
+    dot.title = "Needs your attention";
+  } else if (run.status === "waiting") {
+    dot.classList.add("is-waiting");
+    dot.title = "Waiting";
+  } else if (run.status === "failed") {
+    dot.classList.add("is-error");
+    dot.title = "Failed";
+  } else {
+    dot.title = "Ready";
+  }
+
+  const canCheckNow = run.status === "waiting";
+  const canCancel = activeRunStatuses.has(run.status);
+  elements["check-now-run"].hidden = !canCheckNow;
+  elements["cancel-run"].hidden = !canCancel;
+  elements["run-controls"].hidden = !canCheckNow && !canCancel;
+
+  if (run.status === "needs_input") {
+    elements["send-message"].textContent = "Continue";
+    elements["run-answer"].placeholder = "Answer the agent’s question…";
+  } else if (run.status === "waiting") {
+    elements["send-message"].textContent = "Update";
+    elements["run-answer"].placeholder = "Send an update to resume early, or click Check now…";
+  } else if (run.status === "completed") {
+    elements["send-message"].textContent = "Run";
+    elements["run-answer"].placeholder = "Give a follow-up instruction, or press Run to continue…";
+  } else {
+    elements["send-message"].textContent = "Run";
+    elements["run-answer"].placeholder = "Optional details for the agent, or press Run…";
+  }
+
+  renderRunLog(run.log || []);
+  renderToolResults(run.toolResults || []);
+  updateInputAvailability();
+}
+
+function scheduleNextPoll() {
+  if (runPollTimer) {
+    clearTimeout(runPollTimer);
+    runPollTimer = null;
+  }
+  const openTaskIds = new Set(tasks.filter((task) => !task.done).map((task) => task.id));
+  let hasFastRun = false;
+  let hasWaitingRun = false;
+  for (const [taskId, run] of runsByTask.entries()) {
+    if (!openTaskIds.has(taskId)) continue;
+    if (livePollStatuses.has(run.status)) hasFastRun = true;
+    else if (run.status === "waiting") hasWaitingRun = true;
+  }
+  const interval = hasFastRun ? 2000 : hasWaitingRun ? 15_000 : 0;
+  if (interval) {
+    runPollTimer = setTimeout(() => refreshRuns().catch(reportError), interval);
   }
 }
 
 async function refreshRuns() {
+  const requestedTaskId = currentTask()?.id || null;
   const response = await fetch("/api/runs", { cache: "no-store" });
   const result = await response.json();
   if (!response.ok) throw new Error(result.error || "Could not load agent runs.");
-  const task = currentTask();
-  const run = task ? result.runs.find((item) => item.taskId === task.id) : null;
-  const enteredApprovalWait = run?.status === "waiting_approval" && currentRun?.id === run.id &&
-    currentRun.status !== "waiting_approval";
-  const needsApprovalRefresh = run?.status === "waiting_approval" &&
-    (currentRun?.id !== run.id || enteredApprovalWait);
-  renderRun(run || null);
-  if (needsApprovalRefresh) await refreshActions();
-  if (run && ["queued", "running", "waiting_approval"].includes(run.status)) {
-    if (runPollTimer) clearTimeout(runPollTimer);
-    runPollTimer = setTimeout(() => refreshRuns().catch(reportError), 2000);
-  } else if (runPollTimer) {
-    clearTimeout(runPollTimer);
-    runPollTimer = null;
-  }
-  if (run && ["completed", "needs_input", "failed", "cancelled"].includes(run.status)) {
-    const response = await fetch("/api/tasks", { cache: "no-store" });
-    const taskData = await response.json();
-    if (response.ok) {
-      tasks = taskData.tasks;
-      render();
+
+  const nextMap = new Map();
+  for (const run of result.runs) {
+    if (!nextMap.has(run.taskId)) nextMap.set(run.taskId, run);
+    const previousStatus = lastKnownRunStatus.get(run.id);
+    if (hasLoadedRunsOnce && previousStatus !== run.status && notifyStatuses.has(run.status)) {
+      maybeNotifyRunChange(run);
     }
+    lastKnownRunStatus.set(run.id, run.status);
   }
+  hasLoadedRunsOnce = true;
+  runsByTask = nextMap;
+
+  render();
+  if ((currentTask()?.id || null) === requestedTaskId) {
+    const task = currentTask();
+    renderRun(task ? runsByTask.get(task.id) || null : null);
+    await refreshActions();
+  }
+  scheduleNextPoll();
 }
 
-elements["run-task"].addEventListener("click", async () => {
-  const task = currentTask();
-  if (!task) return;
-  elements["run-task"].disabled = true;
-  try {
-    await saveQueue;
-    const response = await fetch("/api/runs", {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({ taskId: task.id }),
-    });
-    const result = await response.json();
-    if (!response.ok) throw new Error(result.error || "Could not start an agent run.");
-    renderRun(result.run);
-    refreshRuns().catch(reportError);
-  } catch (error) {
-    elements["run-task"].disabled = false;
-    reportError(error);
-    refreshRuns().catch(reportError);
+elements["run-answer"].addEventListener("keydown", (event) => {
+  if (event.key === "Enter" && !event.shiftKey) {
+    event.preventDefault();
+    elements["run-answer-form"].requestSubmit();
   }
 });
 
 elements["run-answer-form"].addEventListener("submit", async (event) => {
   event.preventDefault();
-  if (!currentRun) return;
+  const task = currentTask();
+  if (!task || isSending) return;
   const message = elements["run-answer"].value.trim();
-  if (!message) return;
+  const isResume = currentRun && (currentRun.status === "needs_input" || currentRun.status === "waiting");
+  if (isResume && !message) {
+    elements["run-answer"].focus();
+    return;
+  }
+  clearError();
+  isSending = true;
+  updateInputAvailability();
   try {
-    const response = await fetch(`/api/runs/${encodeURIComponent(currentRun.id)}/resume`, {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({ message }),
-    });
+    await saveQueue;
+    const response = await fetch(
+      isResume ? `/api/runs/${encodeURIComponent(currentRun.id)}/resume` : "/api/runs",
+      {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify(
+          isResume
+            ? { message }
+            : { taskId: task.id, message, timeZone: localTimeZone() },
+        ),
+      },
+    );
     const result = await response.json();
-    if (!response.ok) throw new Error(result.error || "Could not resume the run.");
+    if (!response.ok) throw new Error(result.error || "Could not start or resume the task agent.");
     elements["run-answer"].value = "";
+    runsByTask.set(task.id, result.run);
+    lastKnownRunStatus.set(result.run.id, result.run.status);
+    render();
     renderRun(result.run);
     refreshRuns().catch(reportError);
   } catch (error) {
     reportError(error);
+  } finally {
+    isSending = false;
+    updateInputAvailability();
+  }
+});
+
+elements["check-now-run"].addEventListener("click", async () => {
+  if (!currentRun || currentRun.status !== "waiting") return;
+  clearError();
+  elements["check-now-run"].disabled = true;
+  try {
+    const response = await fetch(`/api/runs/${encodeURIComponent(currentRun.id)}/check-now`, {
+      method: "POST",
+    });
+    const result = await response.json();
+    if (!response.ok) throw new Error(result.error || "Could not wake the waiting run.");
+    runsByTask.set(result.run.taskId, result.run);
+    renderRun(result.run);
+    refreshRuns().catch(reportError);
+  } catch (error) {
+    reportError(error);
+  } finally {
+    elements["check-now-run"].disabled = false;
   }
 });
 
 elements["cancel-run"].addEventListener("click", async () => {
   if (!currentRun) return;
+  clearError();
   try {
     const response = await fetch(`/api/runs/${encodeURIComponent(currentRun.id)}/cancel`, {
       method: "POST",
     });
     const result = await response.json();
     if (!response.ok) throw new Error(result.error || "Could not cancel the run.");
+    runsByTask.set(result.run.taskId, result.run);
+    render();
     renderRun(result.run);
+    lastRenderedActionsKey = "";
     refreshActions().catch(reportError);
+    scheduleNextPoll();
   } catch (error) {
     reportError(error);
   }
 });
 
 elements["pending-actions"].addEventListener("click", async (event) => {
+  const correctionToggle = event.target.closest("[data-correct-toggle]");
+  if (correctionToggle) {
+    const form = elements["pending-actions"].querySelector(
+      `[data-correction-for="${CSS.escape(correctionToggle.dataset.correctToggle)}"]`,
+    );
+    if (form) {
+      form.hidden = !form.hidden;
+      if (!form.hidden) form.querySelector("textarea").focus();
+    }
+    return;
+  }
   const button = event.target.closest("[data-action-id]");
   if (!button) return;
+  clearError();
   button.disabled = true;
   try {
-    const response = await fetch(`/api/actions/${encodeURIComponent(button.dataset.actionId)}/${button.dataset.decision}`, {
-      method: "POST",
-    });
+    const response = await fetch(
+      `/api/actions/${encodeURIComponent(button.dataset.actionId)}/${button.dataset.decision}`,
+      { method: "POST" },
+    );
     const result = await response.json();
     if (!response.ok) throw new Error(result.error || "Could not process that action.");
-    await refreshActions();
+    lastRenderedActionsKey = "";
     await refreshRuns();
   } catch (error) {
     reportError(error);
+    lastRenderedActionsKey = "";
     await refreshActions().catch(reportError);
+    button.disabled = false;
+  }
+});
+
+elements["pending-actions"].addEventListener("submit", async (event) => {
+  const form = event.target.closest("[data-correction-for]");
+  if (!form) return;
+  event.preventDefault();
+  const actionId = form.dataset.correctionFor;
+  const message = form.querySelector("textarea").value.trim();
+  if (!message) return;
+  clearError();
+  const button = form.querySelector('button[type="submit"]');
+  button.disabled = true;
+  try {
+    const response = await fetch(`/api/actions/${encodeURIComponent(actionId)}/correct`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ message, timeZone: localTimeZone() }),
+    });
+    const result = await response.json();
+    if (!response.ok) throw new Error(result.error || "Could not request a revised proposal.");
+    lastRenderedActionsKey = "";
+    await refreshRuns();
+  } catch (error) {
+    reportError(error);
     button.disabled = false;
   }
 });
@@ -504,66 +765,6 @@ elements["sign-out"].addEventListener("click", async () => {
   window.location.reload();
 });
 
-async function sendMessage(message) {
-  const task = currentTask();
-  if (!task || isSending || !message.trim()) {
-    if (!task) {
-      elements["agent-error"].textContent = "Choose a task first so your coach knows what to help with.";
-      elements["agent-error"].hidden = false;
-    }
-    return;
-  }
-  const text = message.trim();
-  elements["coach-welcome"].hidden = true;
-  elements["agent-error"].hidden = true;
-  elements["suggested-steps"].hidden = true;
-  elements["tool-results"].replaceChildren();
-  addMessage("user", text);
-  conversation.push({ role: "user", parts: [{ text }] });
-  elements["coach-message"].value = "";
-  isSending = true;
-  elements["send-message"].disabled = true;
-  elements["send-message"].innerHTML = "…";
-
-  try {
-    const response = await fetch("/api/agent", {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({
-        task: task.title,
-        taskId: task.id,
-        steps: task.steps.map((step) => step.title),
-        message: text,
-        history: conversation.slice(-10, -1),
-      }),
-    });
-    const result = await response.json();
-    if (!response.ok) throw new Error(result.error || "The coach could not respond.");
-    addMessage("assistant", result.reply);
-    conversation.push({ role: "model", parts: [{ text: result.reply }] });
-    renderSuggestedSteps(result.steps);
-    renderToolResults(result.toolResults);
-    await refreshActions();
-  } catch (error) {
-    elements["agent-error"].textContent = error.message || "Unable to reach the coach. Please try again.";
-    elements["agent-error"].hidden = false;
-  } finally {
-    isSending = false;
-    elements["send-message"].disabled = false;
-    elements["send-message"].innerHTML = "<span>↑</span>";
-    elements["coach-body"].scrollTop = elements["coach-body"].scrollHeight;
-  }
-}
-
-elements["coach-form"].addEventListener("submit", (event) => {
-  event.preventDefault();
-  sendMessage(elements["coach-message"].value);
-});
-
-document.querySelectorAll("[data-prompt]").forEach((button) => {
-  button.addEventListener("click", () => sendMessage(button.dataset.prompt));
-});
-
 elements["today-label"].textContent = new Intl.DateTimeFormat(undefined, {
   weekday: "short", month: "short", day: "numeric",
 }).format(new Date());
@@ -581,7 +782,6 @@ async function initialize() {
     elements["auth-error"].textContent = messages[authError] || `Google sign-in failed: ${authError.replaceAll("_", " ")}.`;
     elements["auth-error"].hidden = false;
   }
-
   try {
     const sessionResponse = await fetch("/api/session", { cache: "no-store" });
     const session = await sessionResponse.json();
@@ -592,10 +792,11 @@ async function initialize() {
     elements["app-shell"].hidden = false;
     elements["auth-gate"].hidden = true;
     elements["account-email"].textContent = session.user.email;
+    updateNotificationButton();
+
     const [tasksResponse] = await Promise.all([
       fetch("/api/tasks", { cache: "no-store" }),
       refreshGoogleStatus(),
-      refreshActions(),
     ]);
     const taskData = await tasksResponse.json();
     if (!tasksResponse.ok) throw new Error(taskData.error || "Could not load your tasks.");
