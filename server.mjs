@@ -25,8 +25,11 @@ const mimeTypes = {
   ".css": "text/css; charset=utf-8",
   ".html": "text/html; charset=utf-8",
   ".js": "text/javascript; charset=utf-8",
+  ".json": "application/manifest+json; charset=utf-8",
+  ".svg": "image/svg+xml; charset=utf-8",
 };
 const emailPattern = /^[A-Z0-9.!#$%&'*+/=?^_`{|}~-]+@[A-Z0-9.-]+$/i;
+const scheduleModes = new Set(["none", "once", "daily", "weekdays", "weekly"]);
 
 function logError(context, error) {
   console.error(`[${context}] ${error.name || "Error"}: ${error.message || "Unexpected error"}`);
@@ -126,6 +129,20 @@ async function readJson(request) {
   }
 }
 
+async function readOptionalJson(request) {
+  let raw = "";
+  for await (const chunk of request) {
+    raw += chunk;
+    if (raw.length > 64_000) throw new Error("Request body is too large.");
+  }
+  if (!raw.trim()) return {};
+  try {
+    return JSON.parse(raw);
+  } catch {
+    throw new Error("Request body must be valid JSON.");
+  }
+}
+
 function extractModelJson(text) {
   const cleaned = text.trim().replace(/^```(?:json)?\s*|\s*```$/g, "");
   const result = JSON.parse(cleaned);
@@ -192,6 +209,26 @@ function requiredText(value, label, maxLength = 1000) {
     throw new Error(`The ${label} must be a non-empty string of at most ${maxLength} characters.`);
   }
   return value.trim();
+}
+
+function isValidSchedule(schedule) {
+  if (schedule === undefined || schedule === null) return true;
+  if (typeof schedule !== "object" || Array.isArray(schedule)) return false;
+  if (!scheduleModes.has(schedule.mode)) return false;
+  if (schedule.time !== undefined && (typeof schedule.time !== "string" || (schedule.time && !/^\d{2}:\d{2}$/.test(schedule.time)))) {
+    return false;
+  }
+  if (schedule.runAt !== undefined && schedule.runAt !== null && !Number.isFinite(schedule.runAt)) return false;
+  if (schedule.dayOfWeek !== undefined && (!Number.isInteger(schedule.dayOfWeek) || schedule.dayOfWeek < 0 || schedule.dayOfWeek > 6)) {
+    return false;
+  }
+  if (schedule.prompt !== undefined && (typeof schedule.prompt !== "string" || schedule.prompt.length > 1000)) return false;
+  if (schedule.timeZone !== undefined && (typeof schedule.timeZone !== "string" || schedule.timeZone.length > 80)) return false;
+  if (schedule.lastRunAt !== undefined && schedule.lastRunAt !== null && !Number.isFinite(schedule.lastRunAt)) return false;
+  if (schedule.skipDateKey !== undefined && (typeof schedule.skipDateKey !== "string" || schedule.skipDateKey.length > 20)) {
+    return false;
+  }
+  return true;
 }
 
 async function getGoogleAccessToken(user) {
@@ -392,7 +429,7 @@ function validateWriteAction(action) {
   if (typeof args.location === "string" && args.location.trim()) {
     validated.location = args.location.trim().slice(0, 500);
   }
-  if (args.attendees !== undefined) {
+  if (args.attendees !== undefined && args.attendees !== "") {
     const rawList = Array.isArray(args.attendees)
       ? args.attendees
       : typeof args.attendees === "string"
@@ -610,6 +647,7 @@ async function handleAgent(request, response, user) {
     "Available reads: gmail.search {query}, drive.search {query}, docs.read {documentId}, sheets.read {spreadsheetId,range}, calendar.search {query?,timeMin?,timeMax?}.",
     "Available writes (must be proposed, never claim done): gmail.send {to,subject,body,threadId?,inReplyTo?,draft?}, drive.create {name,content}, docs.create {title,text}, docs.append {documentId,text}, sheets.write {spreadsheetId,range,values}, calendar.create {title,start,end,description?,location?,attendees?}.",
     "For no Google actions return an empty actions array. Never invent file IDs, email recipients, or dates; ask the user if required details are missing.",
+    ...(user.preferences ? [`User preferences & personal context:\n${user.preferences}`] : []),
   ].join("\n");
   const input = [
     `Active task: ${body.task.trim()}`,
@@ -718,7 +756,7 @@ const autonomousSystemInstruction = [
   "Available writes: gmail.send {to,subject,body,threadId?,inReplyTo?,draft?}, drive.create {name,content}, docs.create {title,text}, docs.append {documentId,text}, sheets.write {spreadsheetId,range,values}, calendar.create {title,start,end,description?,location?,attendees?}.",
 ].join("\n");
 
-function buildAutonomousInstruction(timeZone = "UTC") {
+function buildAutonomousInstruction(timeZone = "UTC", preferences = "") {
   const now = new Date();
   let tz = timeZone || "UTC";
   let localNow;
@@ -732,11 +770,49 @@ function buildAutonomousInstruction(timeZone = "UTC") {
     tz = "UTC";
     localNow = now.toISOString();
   }
-  return [
+  const lines = [
     autonomousSystemInstruction,
     `Current local date/time: ${localNow} (IANA timezone: ${tz}; ISO UTC: ${now.toISOString()}).`,
     "Compute relative dates (like 'tomorrow' or 'a week from now') from this timestamp and include explicit RFC3339 timezone offsets in calendar.create.",
-  ].join("\n");
+  ];
+  if (typeof preferences === "string" && preferences.trim()) {
+    lines.push(`User preferences & personal context (follow unless this task specifies otherwise):\n${preferences.trim()}`);
+  }
+  return lines.join("\n");
+}
+
+function getLocalClockParts(date, timeZone = "UTC") {
+  let formatter;
+  try {
+    formatter = new Intl.DateTimeFormat("en-US", {
+      timeZone: timeZone || "UTC",
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit",
+      weekday: "short",
+      hour: "2-digit",
+      minute: "2-digit",
+      hourCycle: "h23",
+    });
+  } catch {
+    formatter = new Intl.DateTimeFormat("en-US", {
+      timeZone: "UTC",
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit",
+      weekday: "short",
+      hour: "2-digit",
+      minute: "2-digit",
+      hourCycle: "h23",
+    });
+  }
+  const parts = Object.fromEntries(formatter.formatToParts(date).map((p) => [p.type, p.value]));
+  const weekdays = { Sun: 0, Mon: 1, Tue: 2, Wed: 3, Thu: 4, Fri: 5, Sat: 6 };
+  return {
+    dateKey: `${parts.year}-${parts.month}-${parts.day}`,
+    dayOfWeek: weekdays[parts.weekday] ?? 0,
+    minutes: (Number(parts.hour) % 24) * 60 + Number(parts.minute),
+  };
 }
 
 let runWorkerActive = false;
@@ -840,7 +916,7 @@ async function executeAutonomousRun(run) {
       }
       const result = await callGemini(
         run.transcript.slice(-24_000),
-        buildAutonomousInstruction(run.timeZone),
+        buildAutonomousInstruction(run.timeZone, user.preferences),
         {
           getTimeoutMs: () => Math.max(1, Math.min(30_000, remainingRunTime(run, startedAt))),
           onAttempt: async () => {
@@ -1004,6 +1080,12 @@ async function executeAutonomousRun(run) {
       run.status = "completed";
       run.progress = "Run finished";
       run.reply = result.reply;
+      const task = user.tasks.find((item) => item.id === run.taskId);
+      if (task && !task.done && task.autoComplete) {
+        task.done = true;
+        task.active = false;
+        appendRunLog(run, "Marked task complete automatically");
+      }
       return;
     }
   } catch (error) {
@@ -1019,7 +1101,7 @@ async function executeAutonomousRun(run) {
   }
 }
 
-async function resumeRunAfterAction(action, outcome, correction = "") {
+async function resumeRunAfterAction(action, outcome, correction = "", { finishRun = false } = {}) {
   if (!action.runId) return;
   const run = getStore().runs[action.runId];
   if (!run || run.status !== "waiting_approval") return;
@@ -1028,11 +1110,13 @@ async function resumeRunAfterAction(action, outcome, correction = "") {
     run,
     correction
       ? `Revision requested for ${action.name}: ${correction}`
-      : `${action.name} ${outcome}`,
+      : finishRun
+        ? `${action.name} ${outcome} — task marked complete`
+        : `${action.name} ${outcome}`,
   );
   appendRunTranscript(run, [
     `Google action ${action.name} ${outcome}.`,
-    `Original proposed arguments: ${JSON.stringify(action.arguments)}`,
+    `Arguments used: ${JSON.stringify(action.arguments)}`,
     action.result ? `Action result: ${action.result}` : "",
     correction
       ? `User correction: ${correction}\nRevise the proposal to follow the user's correction. Do not repeat the original proposal unchanged.`
@@ -1042,8 +1126,13 @@ async function resumeRunAfterAction(action, outcome, correction = "") {
     getStore().actions[id]?.status === "pending" || getStore().actions[id]?.status === "executing",
   );
   if (!stillPending) {
-    run.status = "queued";
-    run.progress = correction ? "Revising proposal" : "Continuing after Google action review";
+    if (finishRun) {
+      run.status = "completed";
+      run.progress = "Approved and task completed";
+    } else {
+      run.status = "queued";
+      run.progress = correction ? "Revising proposal" : "Continuing after Google action review";
+    }
   }
   run.updatedAt = Date.now();
   await saveStore();
@@ -1107,15 +1196,19 @@ function safeRun(run) {
 
 function createRunRecord(user, task, instruction = "", timeZone = "UTC") {
   const cleanInstruction = instruction.trim() || "Work independently on this task and make safe, verifiable progress.";
+  const notesBlock = typeof task.notes === "string" && task.notes.trim()
+    ? `Task notes:\n${task.notes.trim()}`
+    : "";
   const previousRun = Object.values(getStore().runs)
     .filter((item) => item.userId === user.id && item.taskId === task.id && item.status === "completed")
     .sort((a, b) => b.createdAt - a.createdAt)[0];
   const initialTranscript = [
     `Task: ${task.title}`,
+    notesBlock,
     `Current steps: ${JSON.stringify(task.steps.map((step) => ({ title: step.title, done: step.done })))}`,
     "User instruction: Work independently to make safe, verifiable progress. Use available Google tools when they help. Pause for approval before any Google write. Ask me if required information is missing. Do not mark the task complete unless its objective is verifiably complete.",
     `User: ${cleanInstruction}`,
-  ].join("\n");
+  ].filter(Boolean).join("\n");
   return {
     id: randomUUID(),
     userId: user.id,
@@ -1126,7 +1219,12 @@ function createRunRecord(user, task, instruction = "", timeZone = "UTC") {
     reply: "",
     error: "",
     transcript: previousRun
-      ? `${previousRun.transcript}\n\nCurrent task state: ${JSON.stringify(task.steps.map((step) => ({ title: step.title, done: step.done })))}\nUser: ${cleanInstruction}`
+      ? [
+          previousRun.transcript,
+          notesBlock,
+          `Current task state: ${JSON.stringify(task.steps.map((step) => ({ title: step.title, done: step.done })))}`,
+          `User: ${cleanInstruction}`,
+        ].filter(Boolean).join("\n\n")
       : initialTranscript,
     modelTurns: 0,
     toolCalls: 0,
@@ -1152,7 +1250,7 @@ async function completeGoogleAuth(stateRecord, tokenPayload, request, response) 
   if (stateRecord.purpose === "signin") {
     let user = store.users[profile.sub];
     if (!user) {
-      user = { id: profile.sub, tasks: [], createdAt: Date.now() };
+      user = { id: profile.sub, tasks: [], preferences: "", createdAt: Date.now() };
       store.users[profile.sub] = user;
     }
     user.email = profile.email;
@@ -1278,11 +1376,37 @@ export const server = createServer(async (request, response) => {
       const account = getSession(request);
       sendJson(response, 200, {
         user: account ? safeUser(account.user) : null,
+        preferences: account?.user.preferences || "",
         googleConnected: Boolean(
           account?.user.google?.refreshTokenEncrypted &&
           account.user.google.clientId === process.env.GOOGLE_CLIENT_ID,
         ),
       });
+      return;
+    }
+
+    if (pathname === "/api/preferences" && ["GET", "PUT"].includes(request.method)) {
+      const account = requireAccount(request, response);
+      if (!account) return;
+      if (request.method === "GET") {
+        sendJson(response, 200, { preferences: account.user.preferences || "" });
+        return;
+      }
+      requireSameOrigin(request);
+      let body;
+      try {
+        body = await readJson(request);
+      } catch (error) {
+        sendJson(response, 400, { error: error.message });
+        return;
+      }
+      if (typeof body.preferences !== "string" || body.preferences.length > 4000) {
+        sendJson(response, 400, { error: "Preferences must be text of at most 4,000 characters." });
+        return;
+      }
+      account.user.preferences = body.preferences.trim();
+      await saveStore();
+      sendJson(response, 200, { preferences: account.user.preferences });
       return;
     }
 
@@ -1322,6 +1446,9 @@ export const server = createServer(async (request, response) => {
         task && typeof task.id === "string" && task.id.length <= 100 &&
         typeof task.title === "string" && task.title.trim().length > 0 && task.title.length <= 160 &&
         typeof task.done === "boolean" && typeof task.active === "boolean" &&
+        (task.notes === undefined || (typeof task.notes === "string" && task.notes.length <= 4000)) &&
+        (task.autoComplete === undefined || typeof task.autoComplete === "boolean") &&
+        isValidSchedule(task.schedule) &&
         Array.isArray(task.steps) && task.steps.length <= 100 &&
         task.steps.every((step) =>
           step && typeof step.id === "string" && typeof step.title === "string" &&
@@ -1594,6 +1721,30 @@ export const server = createServer(async (request, response) => {
         sendJson(response, 200, { action: safeAction(action) });
         return;
       }
+
+      let body;
+      try {
+        body = await readOptionalJson(request);
+      } catch (error) {
+        sendJson(response, 400, { error: error.message });
+        return;
+      }
+      if (body.arguments !== undefined) {
+        if (!body.arguments || typeof body.arguments !== "object" || Array.isArray(body.arguments)) {
+          sendJson(response, 400, { error: "Edited action arguments must be an object." });
+          return;
+        }
+        try {
+          const editedArgs = validateWriteAction({ name: action.name, arguments: body.arguments });
+          action.arguments = editedArgs;
+          action.summary = actionSummary({ name: action.name, arguments: editedArgs });
+        } catch (error) {
+          sendJson(response, 400, { error: error.message });
+          return;
+        }
+      }
+      const completeTask = body.completeTask === true;
+
       action.status = "executing";
       await saveStore();
       try {
@@ -1605,10 +1756,25 @@ export const server = createServer(async (request, response) => {
         logError("google-write", error);
       }
       action.finishedAt = Date.now();
+      let completedTask = false;
+      if (action.status === "completed" && completeTask && action.taskId) {
+        const task = account.user.tasks.find((item) => item.id === action.taskId);
+        if (task) {
+          task.done = true;
+          task.active = false;
+          completedTask = true;
+        }
+      }
       await saveStore();
-      await resumeRunAfterAction(action, action.status === "completed" ? "completed" : "failed");
+      await resumeRunAfterAction(
+        action,
+        action.status === "completed" ? "completed" : "failed",
+        "",
+        { finishRun: completedTask },
+      );
       sendJson(response, action.status === "completed" ? 200 : 502, {
         action: safeAction(action),
+        completedTask,
         ...(action.status === "failed" ? { error: action.result } : {}),
       });
       return;
@@ -1631,7 +1797,7 @@ export const server = createServer(async (request, response) => {
     const filename = pathname === "/" ? "index.html" : pathname === "/diagnostics"
       ? "diagnostics.html"
       : pathname.slice(1);
-    if (!["index.html", "styles.css", "app.js", "diagnostics.html", "diagnostics.js"].includes(filename)) {
+    if (!["index.html", "styles.css", "app.js", "diagnostics.html", "diagnostics.js", "manifest.json", "icon.svg"].includes(filename)) {
       response.writeHead(404);
       response.end("Not found");
       return;
@@ -1669,10 +1835,12 @@ export const server = createServer(async (request, response) => {
   }
 });
 
-async function wakeWaitingRuns() {
-  const now = Date.now();
-  let wokeAny = false;
-  for (const run of Object.values(getStore().runs)) {
+export async function runSchedulerTick(now = Date.now()) {
+  const store = getStore();
+  let changed = false;
+  let queuedAny = false;
+
+  for (const run of Object.values(store.runs)) {
     if (run.status === "waiting" && run.nextCheckAt && now >= run.nextCheckAt) {
       run.status = "queued";
       run.nextCheckAt = null;
@@ -1681,13 +1849,62 @@ async function wakeWaitingRuns() {
       appendRunLog(run, "Wait timer elapsed — checking for updates");
       appendRunTranscript(run, "System: Wait timer elapsed. Check for any updates and continue.");
       run.updatedAt = now;
-      wokeAny = true;
+      changed = true;
+      queuedAny = true;
     }
   }
-  if (wokeAny) {
-    await saveStore();
-    queueAutonomousRuns();
+
+  if (process.env.GEMINI_API_KEY) {
+    for (const user of Object.values(store.users)) {
+      for (const task of user.tasks || []) {
+        if (task.done || !task.schedule || task.schedule.mode === "none") continue;
+        const schedule = task.schedule;
+        const hasActive = Object.values(store.runs).some((run) =>
+          run.userId === user.id && run.taskId === task.id && activeRunStatuses.has(run.status),
+        );
+        if (hasActive) continue;
+
+        let shouldRun = false;
+        let label = "";
+        if (schedule.mode === "once") {
+          if (schedule.runAt && now >= schedule.runAt) {
+            shouldRun = true;
+            label = "Started scheduled run";
+          }
+        } else if (schedule.time && /^\d{2}:\d{2}$/.test(schedule.time)) {
+          const tz = schedule.timeZone || "UTC";
+          const current = getLocalClockParts(new Date(now), tz);
+          const lastKey = schedule.lastRunAt ? getLocalClockParts(new Date(schedule.lastRunAt), tz).dateKey : "";
+          const [hh, mm] = schedule.time.split(":").map(Number);
+          const targetMinutes = hh * 60 + mm;
+          const dayMatches =
+            schedule.mode === "daily" ||
+            (schedule.mode === "weekdays" && current.dayOfWeek >= 1 && current.dayOfWeek <= 5) ||
+            (schedule.mode === "weekly" && current.dayOfWeek === Number(schedule.dayOfWeek ?? 1));
+          if (dayMatches && current.minutes >= targetMinutes && lastKey !== current.dateKey && schedule.skipDateKey !== current.dateKey) {
+            shouldRun = true;
+            label = `Started ${schedule.mode} recurring run`;
+          }
+        }
+
+        if (!shouldRun) continue;
+        const run = createRunRecord(user, task, schedule.prompt || "", schedule.timeZone || "UTC");
+        appendRunLog(run, label);
+        store.runs[run.id] = run;
+        schedule.lastRunAt = now;
+        schedule.skipDateKey = "";
+        if (schedule.mode === "once") {
+          schedule.mode = "none";
+          schedule.runAt = null;
+        }
+        changed = true;
+        queuedAny = true;
+      }
+    }
   }
+
+  if (changed) await saveStore();
+  if (queuedAny) queueAutonomousRuns();
 }
 
 await loadStore();
@@ -1717,10 +1934,10 @@ for (const run of Object.values(getStore().runs)) {
   }
 }
 if (recoveredState) await saveStore();
-await wakeWaitingRuns();
+await runSchedulerTick();
 
 setInterval(() => {
-  wakeWaitingRuns().catch((error) => logError("wait-scheduler", error));
+  runSchedulerTick().catch((error) => logError("scheduler", error));
 }, 60_000).unref();
 
 server.listen(port, host, () => {
