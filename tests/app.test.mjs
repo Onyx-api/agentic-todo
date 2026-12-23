@@ -306,6 +306,24 @@ test("Google reads can inform replies and writes require one-time approval", asy
   }
   assert.deepEqual(googleReads, ["gmail.search", "drive.search", "docs.read", "sheets.read", "calendar.search"]);
 
+  geminiReplies = [
+    {
+      reply: "I’ll prepare the email for your approval.",
+      steps: [],
+      actions: [{ name: "gmail.send", arguments: { to: "", subject: "Report", body: "Ready." } }],
+    },
+    { reply: "I need a recipient before I can prepare the email.", steps: [], actions: [] },
+  ];
+  const invalidWriteResponse = await request("/api/agent", {
+    method: "POST",
+    headers: { ...origin, cookie: cookiesA, "content-type": "application/json" },
+    body: JSON.stringify({ taskId: "task-1", task: "Prepare report", steps: [], message: "Email the team", history: [] }),
+  });
+  const invalidWritePayload = await invalidWriteResponse.json();
+  assert.equal(invalidWriteResponse.status, 200);
+  assert.equal(invalidWritePayload.actions.length, 0);
+  assert.match(invalidWritePayload.toolResults[0].error, /email recipient/);
+
   geminiReplies = [{
     reply: "I prepared a file for approval.",
     steps: [],

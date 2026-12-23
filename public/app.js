@@ -252,6 +252,13 @@ function renderToolResults(toolResults = []) {
   const container = elements["tool-results"];
   container.replaceChildren();
   for (const toolResult of toolResults) {
+    if (toolResult.error && toolResult.action !== "gmail.search") {
+      const error = document.createElement("p");
+      error.className = "tool-result-error";
+      error.textContent = `${toolResult.action || "Action"} could not be prepared: ${toolResult.error}`;
+      container.append(error);
+      continue;
+    }
     if (toolResult.action !== "gmail.search") continue;
     const details = document.createElement("details");
     const messages = Array.isArray(toolResult.result?.messages) ? toolResult.result.messages : null;
@@ -381,7 +388,12 @@ async function refreshRuns() {
   if (!response.ok) throw new Error(result.error || "Could not load agent runs.");
   const task = currentTask();
   const run = task ? result.runs.find((item) => item.taskId === task.id) : null;
+  const enteredApprovalWait = run?.status === "waiting_approval" && currentRun?.id === run.id &&
+    currentRun.status !== "waiting_approval";
+  const needsApprovalRefresh = run?.status === "waiting_approval" &&
+    (currentRun?.id !== run.id || enteredApprovalWait);
   renderRun(run || null);
+  if (needsApprovalRefresh) await refreshActions();
   if (run && ["queued", "running", "waiting_approval"].includes(run.status)) {
     if (runPollTimer) clearTimeout(runPollTimer);
     runPollTimer = setTimeout(() => refreshRuns().catch(reportError), 2000);

@@ -157,6 +157,7 @@ input::placeholder { color: #b5b2ae; }
 .suggestion-chips button { border: 1px solid #eeebf7; border-radius: 20px; padding: 6px 9px; color: #8276bd; background: #fbfaff; font-size: 9px; }
 .chat-messages { display: flex; flex-direction: column; gap: 10px; padding: 11px 0; }
 .tool-results { display: flex; flex-direction: column; gap: 8px; padding-bottom: 9px; }
+.tool-result-error { margin: 0; padding: 9px 10px; border-radius: 7px; background: #fff7f2; color: #9a6145; font-size: 10px; line-height: 1.5; }
 .tool-results details { padding: 9px 10px; border: 1px solid #e9e5f4; border-radius: 8px; background: #fbfaff; color: #615b70; font-size: 10px; }
 .tool-results summary { color: #6f63ac; font-weight: 600; cursor: pointer; }
 .tool-result-email { padding-top: 9px; }
