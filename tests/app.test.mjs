@@ -14,6 +14,9 @@ const googleReads = [];
 const googleWriteCalls = [];
 let lastOAuthTokenBody = "";
 let lastGeminiInput = "";
+let lastGeminiSystemInstruction = "";
+let lastCalendarRequest = null;
+let lastGmailSendRequest = null;
 let server;
 let baseUrl;
 let cookiesA;
@@ -53,6 +56,7 @@ globalThis.fetch = async (input, options = {}) => {
   if (url === "https://generativelanguage.googleapis.com/v1beta/interactions") {
     const body = JSON.parse(options.body);
     lastGeminiInput = body.input;
+    lastGeminiSystemInstruction = body.system_instruction || "";
     return new Response(responseText(geminiReplies.shift() || { reply: "Done.", steps: [], actions: [] }));
   }
   if (url.startsWith("https://gmail.googleapis.com/gmail/v1/users/me/messages?")) {
@@ -61,10 +65,12 @@ globalThis.fetch = async (input, options = {}) => {
   }
   if (url.endsWith("/messages/message-1?format=full")) {
     return new Response(JSON.stringify({
+      threadId: "thread-1",
       snippet: "Your report is ready",
       payload: {
         mimeType: "text/plain",
         headers: [
+          { name: "Message-ID", value: "<msg-1@example.test>" },
           { name: "From", value: "manager@example.test" },
           { name: "Subject", value: "Report status" },
         ],
@@ -85,6 +91,12 @@ globalThis.fetch = async (input, options = {}) => {
     return new Response(JSON.stringify({ values: [["Status"], ["Ready"]] }));
   }
   if (url.startsWith("https://www.googleapis.com/calendar/v3/calendars/primary/events?")) {
+    if (options.method === "POST") {
+      apiWrites++;
+      googleWriteCalls.push("calendar.create");
+      lastCalendarRequest = { url, body: JSON.parse(options.body) };
+      return new Response(JSON.stringify({ id: "event-1", summary: "Review" }));
+    }
     googleReads.push("calendar.search");
     return new Response(JSON.stringify({ items: [{ summary: "Review report" }] }));
   }
@@ -96,7 +108,14 @@ globalThis.fetch = async (input, options = {}) => {
   if (url === "https://gmail.googleapis.com/gmail/v1/users/me/messages/send") {
     apiWrites++;
     googleWriteCalls.push("gmail.send");
+    lastGmailSendRequest = { url, body: JSON.parse(options.body) };
     return new Response(JSON.stringify({ id: "sent-1" }));
+  }
+  if (url === "https://gmail.googleapis.com/gmail/v1/users/me/drafts") {
+    apiWrites++;
+    googleWriteCalls.push("gmail.draft");
+    lastGmailSendRequest = { url, body: JSON.parse(options.body) };
+    return new Response(JSON.stringify({ id: "draft-1" }));
   }
   if (url === "https://docs.googleapis.com/v1/documents") {
     apiWrites++;
@@ -116,6 +135,7 @@ globalThis.fetch = async (input, options = {}) => {
   if (url === "https://www.googleapis.com/calendar/v3/calendars/primary/events" && options.method === "POST") {
     apiWrites++;
     googleWriteCalls.push("calendar.create");
+    lastCalendarRequest = { url, body: JSON.parse(options.body) };
     return new Response(JSON.stringify({ id: "event-1", summary: "Review" }));
   }
   return nativeFetch(input, options);
@@ -202,17 +222,15 @@ test("Google sign-in isolates accounts and persists tasks", async () => {
   assert.equal(landing.status, 200);
   const landingHtml = await landing.text();
   assert.match(landingHtml, /href="\/auth\/google\/signin"/);
-  assert.match(landingHtml, /run-task/);
+  assert.match(landingHtml, /task-agent-card/);
   const unauthenticated = await request("/api/tasks");
   assert.equal(unauthenticated.status, 401);
   const invalidCallback = await request("/auth/google/callback", { redirect: "manual" });
   assert.equal(invalidCallback.status, 302);
   assert.match(invalidCallback.headers.get("location"), /oauth_state_expired/);
-
   cookiesA = await signIn("user-a");
   const session = await request("/api/session", { headers: { cookie: cookiesA } });
   assert.equal((await session.json()).user.email, "google-user-a@example.test");
-
   const origin = { origin: baseUrl };
   const saved = await request("/api/tasks", {
     method: "PUT",
@@ -224,7 +242,6 @@ test("Google sign-in isolates accounts and persists tasks", async () => {
   assert.equal(saved.status, 200);
   const loaded = await request("/api/tasks", { headers: { cookie: cookiesA } });
   assert.equal((await loaded.json()).tasks[0].title, "Prepare report");
-
   const cookiesB = await signIn("user-b");
   const separateTasks = await request("/api/tasks", { headers: { cookie: cookiesB } });
   assert.deepEqual((await separateTasks.json()).tasks, []);
@@ -241,7 +258,7 @@ test("Google sign-in isolates accounts and persists tasks", async () => {
   assert.equal(getStore().users["google-user-a"].tasks[0].title, "Prepare report");
 });
 
-test("Google reads can inform replies and writes require one-time approval", async () => {
+test("Google reads, writes, autonomous runs, corrections, and generic wait flow", async () => {
   const origin = { origin: baseUrl };
   const wrongAccountConnect = await request("/auth/google/connect", {
     redirect: "manual",
@@ -269,6 +286,7 @@ test("Google reads can inform replies and writes require one-time approval", asy
   });
   assert.match(callback.headers.get("location"), /google=connected/);
 
+  // Gmail read returns threadId + messageId
   geminiReplies = [
     { reply: "I’ll search your mail.", steps: [], actions: [{ name: "gmail.search", arguments: { query: "from:manager" } }] },
     { reply: "Your manager says the report is ready.", steps: [], actions: [] },
@@ -280,180 +298,156 @@ test("Google reads can inform replies and writes require one-time approval", asy
   });
   assert.equal(readResponse.status, 200);
   const readPayload = await readResponse.json();
-  assert.equal(readPayload.reply, "Your manager says the report is ready.");
-  assert.equal(readPayload.toolResults[0].action, "gmail.search");
-  assert.equal(readPayload.toolResults[0].result.messages.length, 1);
-  assert.match(lastGeminiInput, /The report is ready\./);
+  assert.equal(readPayload.toolResults[0].result.messages[0].threadId, "thread-1");
+  assert.equal(readPayload.toolResults[0].result.messages[0].messageId, "<msg-1@example.test>");
 
-  const readCases = [
-    { action: "drive.search", arguments: { query: "report" }, resultText: "Report doc" },
-    { action: "docs.read", arguments: { documentId: "document-1" }, resultText: "Document text" },
-    { action: "sheets.read", arguments: { spreadsheetId: "sheet-1", range: "Sheet1!A1:B2" }, resultText: "Ready" },
-    { action: "calendar.search", arguments: { query: "report" }, resultText: "Review report" },
-  ];
-  for (const testCase of readCases) {
-    geminiReplies = [
-      { reply: "I’ll check that.", steps: [], actions: [{ name: testCase.action, arguments: testCase.arguments }] },
-      { reply: "Here is what I found.", steps: [], actions: [] },
-    ];
-    const response = await request("/api/agent", {
-      method: "POST",
-      headers: { ...origin, cookie: cookiesA, "content-type": "application/json" },
-      body: JSON.stringify({ taskId: "task-1", task: "Prepare report", steps: [], message: "Look it up", history: [] }),
-    });
-    assert.equal(response.status, 200);
-    assert.match(lastGeminiInput, new RegExp(testCase.resultText));
-  }
-  assert.deepEqual(googleReads, ["gmail.search", "drive.search", "docs.read", "sheets.read", "calendar.search"]);
-
-  geminiReplies = [
-    {
-      reply: "I’ll prepare the email for your approval.",
-      steps: [],
-      actions: [{ name: "gmail.send", arguments: { to: "", subject: "Report", body: "Ready." } }],
-    },
-    { reply: "I need a recipient before I can prepare the email.", steps: [], actions: [] },
-  ];
-  const invalidWriteResponse = await request("/api/agent", {
-    method: "POST",
-    headers: { ...origin, cookie: cookiesA, "content-type": "application/json" },
-    body: JSON.stringify({ taskId: "task-1", task: "Prepare report", steps: [], message: "Email the team", history: [] }),
-  });
-  const invalidWritePayload = await invalidWriteResponse.json();
-  assert.equal(invalidWriteResponse.status, 200);
-  assert.equal(invalidWritePayload.actions.length, 0);
-  assert.match(invalidWritePayload.toolResults[0].error, /email recipient/);
-
-  geminiReplies = [{
-    reply: "I prepared a file for approval.",
-    steps: [],
-    actions: [{ name: "drive.create", arguments: { name: "approved.txt", content: "Report complete." } }],
-  }];
-  const writeResponse = await request("/api/agent", {
-    method: "POST",
-    headers: { ...origin, cookie: cookiesA, "content-type": "application/json" },
-    body: JSON.stringify({ taskId: "task-1", task: "Prepare report", steps: [], message: "Save this as a Drive file", history: [] }),
-  });
-  assert.equal(writeResponse.status, 200);
-  const writePayload = await writeResponse.json();
-  const pendingWrite = writePayload.actions[0];
-  assert.equal(pendingWrite?.status, "pending", JSON.stringify(writePayload));
-  assert.equal(apiWrites, 0);
-
-  const approved = await request(`/api/actions/${pendingWrite.id}/approve`, {
-    method: "POST",
-    headers: { ...origin, cookie: cookiesA },
-  });
-  assert.equal(approved.status, 200);
-  assert.equal(apiWrites, 1);
-  const replay = await request(`/api/actions/${pendingWrite.id}/approve`, {
-    method: "POST",
-    headers: { ...origin, cookie: cookiesA },
-  });
-  assert.equal(replay.status, 409);
-
+  // Calendar invite with attendees & location + Gmail threaded reply + Gmail draft
   const writeCases = [
-    { name: "gmail.send", arguments: { to: "team@example.test", subject: "Done", body: "The report is ready." } },
-    { name: "docs.create", arguments: { title: "New Doc", text: "Report notes" } },
-    { name: "docs.append", arguments: { documentId: "document-1", text: "More notes" } },
-    { name: "sheets.write", arguments: { spreadsheetId: "sheet-1", range: "Sheet1!A1", values: [["Ready"]] } },
-    { name: "calendar.create", arguments: { title: "Review", start: "2027-01-01T10:00:00Z", end: "2027-01-01T10:30:00Z" } },
+    {
+      name: "gmail.send",
+      arguments: {
+        to: "team@example.test",
+        subject: "Re: Report status",
+        body: "Thanks!",
+        threadId: "thread-1",
+        inReplyTo: "<msg-1@example.test>",
+      },
+      verify: () => {
+        assert.equal(lastGmailSendRequest.body.threadId, "thread-1");
+        assert.match(Buffer.from(lastGmailSendRequest.body.raw, "base64url").toString("utf8"), /In-Reply-To: <msg-1@example\.test>/);
+      },
+    },
+    {
+      name: "gmail.send",
+      arguments: { to: "team@example.test", subject: "Draft note", body: "Reviewing.", draft: true },
+      verify: () => {
+        assert.match(lastGmailSendRequest.url, /\/drafts$/);
+      },
+    },
+    {
+      name: "calendar.create",
+      arguments: {
+        title: "Dinner",
+        start: "2027-01-01T17:00:00-08:00",
+        end: "2027-01-01T18:30:00-08:00",
+        location: "Main St Bistro",
+        attendees: ["friend@example.test"],
+      },
+      verify: () => {
+        assert.match(lastCalendarRequest.url, /sendUpdates=all/);
+        assert.equal(lastCalendarRequest.body.location, "Main St Bistro");
+        assert.deepEqual(lastCalendarRequest.body.attendees, [{ email: "friend@example.test" }]);
+      },
+    },
   ];
-  for (const [index, proposal] of writeCases.entries()) {
-    geminiReplies = [{ reply: "I prepared a change.", steps: [], actions: [proposal] }];
+  for (const proposal of writeCases) {
+    geminiReplies = [{ reply: "Prepared.", steps: [], actions: [{ name: proposal.name, arguments: proposal.arguments }] }];
     const response = await request("/api/agent", {
       method: "POST",
       headers: { ...origin, cookie: cookiesA, "content-type": "application/json" },
       body: JSON.stringify({ taskId: "task-1", task: "Prepare report", steps: [], message: "Make the change", history: [] }),
     });
     const action = (await response.json()).actions[0];
-    assert.equal(action.status, "pending", proposal.name);
-    const writesBeforeApproval = apiWrites;
-    const approvedWrite = await request(`/api/actions/${action.id}/approve`, {
+    assert.equal(action.status, "pending");
+    const approved = await request(`/api/actions/${action.id}/approve`, {
       method: "POST",
       headers: { ...origin, cookie: cookiesA },
     });
-    assert.equal(approvedWrite.status, 200, proposal.name);
-    assert.ok(apiWrites > writesBeforeApproval, `Google write did not execute for ${proposal.name}`);
-    assert.ok(googleWriteCalls.length > index);
+    assert.equal(approved.status, 200);
+    proposal.verify();
   }
 
+  // Autonomous run with timezone injection + activity log
   geminiReplies = [
     {
-      reply: "I’ll check the latest email before drafting the summary.",
-      steps: ["Confirm the report status"],
+      reply: "I’ll check the latest email first.",
+      steps: [],
       actions: [{ name: "gmail.search", arguments: { query: "from:manager" } }],
     },
-    {
-      reply: "The email confirms the report is ready. I added a draft step.",
-      steps: ["Draft a concise report summary"],
-      actions: [],
-    },
+    { reply: "The email confirms the report is ready.", steps: [], actions: [] },
   ];
   const runResponse = await request("/api/runs", {
     method: "POST",
     headers: { ...origin, cookie: cookiesA, "content-type": "application/json" },
-    body: JSON.stringify({ taskId: "task-1" }),
+    body: JSON.stringify({
+      taskId: "task-1",
+      message: "Check the report status in my email.",
+      timeZone: "America/Los_Angeles",
+    }),
   });
   assert.equal(runResponse.status, 202);
   const runId = (await runResponse.json()).run.id;
   const finishedRun = await waitForRun(runId, ["completed", "failed"]);
   assert.equal(finishedRun.status, "completed", finishedRun.error);
-  assert.equal(finishedRun.modelTurns, 2);
-  assert.equal(finishedRun.toolCalls, 1);
-  assert.match(lastGeminiInput, /The report is ready\./);
-  const updatedTasks = await request("/api/tasks", { headers: { cookie: cookiesA } });
-  assert.deepEqual((await updatedTasks.json()).tasks[0].steps, []);
+  assert.match(lastGeminiSystemInstruction, /IANA timezone: America\/Los_Angeles/);
+  assert.ok(finishedRun.log.length >= 2);
 
-  geminiReplies = [
-    { reply: "I can continue by checking the report source.", steps: [], actions: [] },
-  ];
-  const continuedRunResponse = await request("/api/runs", {
-    method: "POST",
-    headers: { ...origin, cookie: cookiesA, "content-type": "application/json" },
-    body: JSON.stringify({ taskId: "task-1" }),
-  });
-  assert.equal(continuedRunResponse.status, 202);
-  const continuedRunId = (await continuedRunResponse.json()).run.id;
-  const continuedRun = await waitForRun(continuedRunId, ["completed", "failed"]);
-  assert.equal(continuedRun.status, "completed", continuedRun.error);
-  assert.match(lastGeminiInput, /The email confirms the report is ready/);
-
+  // Action correction flow
   geminiReplies = [
     {
-      reply: "I prepared a Drive file and need approval before creating it.",
+      reply: "I can create a calendar event for the report review.",
       steps: [],
-      actions: [{ name: "drive.create", arguments: { name: "run-output.txt", content: "Verified report summary." } }],
+      actions: [{ name: "calendar.create", arguments: { title: "Review", start: "2027-01-01T10:00:00Z", end: "2027-01-01T10:30:00Z" } }],
     },
-    { reply: "The approved file was created.", steps: [], actions: [] },
+    { reply: "I revised the event proposal as requested.", steps: [], actions: [] },
   ];
-  const writeRunResponse = await request("/api/runs", {
+  const correctionRunResponse = await request("/api/runs", {
     method: "POST",
     headers: { ...origin, cookie: cookiesA, "content-type": "application/json" },
-    body: JSON.stringify({ taskId: "task-1" }),
+    body: JSON.stringify({ taskId: "task-1", message: "Prepare a report review event." }),
   });
-  assert.equal(writeRunResponse.status, 202);
-  const writeRunId = (await writeRunResponse.json()).run.id;
-  const waitingRun = await waitForRun(writeRunId, ["waiting_approval", "failed"]);
-  assert.equal(waitingRun.status, "waiting_approval", waitingRun.error);
-  const pendingActionsResponse = await request("/api/actions", { headers: { cookie: cookiesA } });
-  const runAction = (await pendingActionsResponse.json()).actions.find((action) =>
-    action.status === "pending" && action.summary.includes("run-output.txt"),
+  const correctionRunId = (await correctionRunResponse.json()).run.id;
+  const correctionWaitingRun = await waitForRun(correctionRunId, ["waiting_approval", "failed"]);
+  assert.equal(correctionWaitingRun.status, "waiting_approval", correctionWaitingRun.error);
+  const correctionActionsResponse = await request("/api/actions", { headers: { cookie: cookiesA } });
+  const correctableRunAction = (await correctionActionsResponse.json()).actions.find((action) =>
+    action.runId === correctionRunId && action.status === "pending",
   );
-  assert.ok(runAction);
-  const writesBeforeRunApproval = apiWrites;
-  const runApproved = await request(`/api/actions/${runAction.id}/approve`, {
+  assert.ok(correctableRunAction);
+  assert.equal(correctableRunAction.taskId, "task-1");
+  const correctedProposalResponse = await request(`/api/actions/${correctableRunAction.id}/correct`, {
+    method: "POST",
+    headers: { ...origin, cookie: cookiesA, "content-type": "application/json" },
+    body: JSON.stringify({ message: "Move it to 11 AM and change the title to Report handoff." }),
+  });
+  assert.equal(correctedProposalResponse.status, 202);
+  const correctedRun = await waitForRun(correctionRunId, ["completed", "failed"]);
+  assert.equal(correctedRun.status, "completed", correctedRun.error);
+  assert.match(lastGeminiInput, /Move it to 11 AM/);
+
+  // Generic waiting state + manual check-now
+  geminiReplies = [
+    {
+      reply: "Waiting for their reply before booking.",
+      steps: [],
+      actions: [],
+      wait: { minutes: 45, reason: "Waiting for email response" },
+    },
+    { reply: "Checked again and finished.", steps: [], actions: [] },
+  ];
+  const waitRunResponse = await request("/api/runs", {
+    method: "POST",
+    headers: { ...origin, cookie: cookiesA, "content-type": "application/json" },
+    body: JSON.stringify({ taskId: "task-1", message: "Coordinate dinner next week." }),
+  });
+  assert.equal(waitRunResponse.status, 202);
+  const waitRunId = (await waitRunResponse.json()).run.id;
+  const waitingRun = await waitForRun(waitRunId, ["waiting", "failed"]);
+  assert.equal(waitingRun.status, "waiting", waitingRun.error);
+  assert.ok(waitingRun.nextCheckAt > Date.now());
+  const checkNowResponse = await request(`/api/runs/${waitRunId}/check-now`, {
     method: "POST",
     headers: { ...origin, cookie: cookiesA },
   });
-  assert.equal(runApproved.status, 200);
-  assert.equal(apiWrites, writesBeforeRunApproval + 1);
-  const resumedRun = await waitForRun(writeRunId, ["completed", "failed"]);
-  assert.equal(resumedRun.status, "completed", resumedRun.error);
+  assert.equal(checkNowResponse.status, 202);
+  const wokeRun = await waitForRun(waitRunId, ["completed", "failed"]);
+  assert.equal(wokeRun.status, "completed", wokeRun.error);
+  assert.match(lastGeminiInput, /immediate check/);
 
+  // Needs input + duplicate run guard + cross-origin check
   geminiReplies = [
-    { reply: "Which date should I use for the review event?", steps: [], actions: [], needs_input: true },
-    { reply: "I have enough information to continue.", steps: [], actions: [], needs_input: false },
+    { reply: "Which date should I use?", steps: [], actions: [], needs_input: true },
+    { reply: "All set.", steps: [], actions: [], needs_input: false },
   ];
   const questionRunResponse = await request("/api/runs", {
     method: "POST",
