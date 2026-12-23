@@ -127,7 +127,6 @@
                     <div class="progress-label"><span>Steps</span><span id="progress-value">0 of 0 done</span></div>
                     <div class="progress-track"><span id="progress-bar"></span></div>
                   </div>
-                  <button class="run-task" id="run-task" type="button">Run this task independently</button>
                   <div class="step-heading"><span>YOUR NEXT STEPS</span><button id="add-step-toggle" type="button">+ Add step</button></div>
                   <form class="add-step-form" id="add-step-form" hidden>
                     <input id="new-step" maxlength="180" placeholder="A small next step..." aria-label="New step">
@@ -138,40 +137,38 @@
                 </div>
               </div>
 
-              <div class="coach-card">
+              <div class="coach-card task-agent-card" id="task-agent-card" hidden>
                 <div class="coach-header">
                   <div class="coach-avatar">✳</div>
-                  <div class="coach-heading"><strong>Your task coach</strong><span>Powered by Gemini</span></div>
-                  <span class="online-dot" title="Ready"></span>
-                </div>
-                <div class="coach-body" id="coach-body">
-                  <div class="coach-welcome" id="coach-welcome">
-                    <p>Hey there! I’m here to help you find a clear next step. Pick a task and we’ll figure it out together.</p>
-                    <div class="suggestion-chips">
-                      <button type="button" data-prompt="Help me break this into small steps">Break it down</button>
-                      <button type="button" data-prompt="What should I do first?">Find a first step</button>
-                    </div>
+                  <div class="coach-heading">
+                    <strong id="run-task-label">Task agent</strong>
+                    <span id="run-header-meta">Work panel for this task · Gemini</span>
                   </div>
-                  <div class="chat-messages" id="chat-messages" aria-live="polite"></div>
-                  <div class="tool-results" id="tool-results" aria-live="polite"></div>
-                  <div class="pending-actions" id="pending-actions" aria-live="polite"></div>
-                  <section class="autonomous-run" id="autonomous-run" hidden>
-                    <strong id="run-status-text"></strong>
+                  <button class="notify-button" id="enable-notifications" type="button" hidden>Enable alerts</button>
+                  <span class="online-dot" id="agent-status-dot" title="Ready"></span>
+                </div>
+                <div class="coach-body task-agent-body" id="coach-body">
+                  <section class="autonomous-run" id="autonomous-run">
+                    <strong class="run-status-text" id="run-status-text">Ready when you are.</strong>
                     <p id="run-reply"></p>
-                    <form id="run-answer-form" hidden>
-                      <input id="run-answer" maxlength="2000" placeholder="Answer the agent…" aria-label="Answer the agent">
-                      <button type="submit">Continue</button>
-                    </form>
-                    <button class="run-cancel" id="cancel-run" type="button" hidden>Cancel run</button>
+                    <details class="run-log" id="run-log" hidden>
+                      <summary>Activity log (<span id="run-log-count">0</span>)</summary>
+                      <ul id="run-log-list"></ul>
+                    </details>
+                    <div class="tool-results" id="tool-results" aria-live="polite"></div>
+                    <div class="pending-actions" id="pending-actions" aria-live="polite"></div>
+                    <div class="run-controls" id="run-controls" hidden>
+                      <button class="run-check-now" id="check-now-run" type="button" hidden>Check now</button>
+                      <button class="run-cancel" id="cancel-run" type="button" hidden>Cancel run</button>
+                    </div>
                   </section>
-                  <div class="suggested-steps" id="suggested-steps" hidden></div>
                   <div class="agent-error" id="agent-error" role="status" hidden></div>
                 </div>
-                <form class="coach-input" id="coach-form">
-                  <input id="coach-message" maxlength="2000" placeholder="Ask your coach anything..." aria-label="Message your task coach">
-                  <button type="submit" aria-label="Send message" id="send-message"><span>↑</span></button>
+                <form class="coach-input task-agent-input" id="run-answer-form">
+                  <textarea id="run-answer" maxlength="2000" rows="2" placeholder="Optional details for the agent, or press Run…" aria-label="Instruction for this task’s agent"></textarea>
+                  <button type="submit" aria-label="Start task agent" id="send-message">Run</button>
                 </form>
-                <div class="coach-disclaimer">Google data you ask to use is sent to Gemini. Google writes always need your approval.</div>
+                <div class="coach-disclaimer">Scoped to this task. Google writes always wait for your approval or correction.</div>
               </div>
             </section>
           </div>
